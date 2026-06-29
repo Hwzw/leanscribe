@@ -56,6 +56,10 @@ class MockLeanBackend(LeanBackend):
 
     def compile(self, source: str) -> CompileResult:
         t0 = time.perf_counter()
+        if not (source or "").strip():
+            # Empty source must not silently "verify" — mirror the real backend's guard.
+            return CompileResult(False, [Diagnostic("error", 0, 0,
+                                 "empty source: no Lean code to compile")], env_id=0)
         body = _strip_comments(source)
         diags: List[Diagnostic] = []
         sorries: List[Sorry] = []
@@ -294,6 +298,12 @@ class RealLeanBackend(LeanBackend):
 
     def compile(self, source: str) -> CompileResult:
         t0 = time.perf_counter()
+        # Untrusted input: a live agent can call this tool with empty/whitespace source. An
+        # empty REPL Command fails pydantic validation and would crash the backend, so return
+        # a structured diagnostic instead — the loop (and the calling agent) gets feedback.
+        if not (source or "").strip():
+            return CompileResult(False, [Diagnostic("error", 0, 0,
+                                 "empty source: no Lean code to compile")])
         body, saw_import, all_mathlib = _split_leading_imports(source)
         if saw_import and not all_mathlib:
             # A non-Mathlib import the base env can't supply: elaborate cold, imports intact.
@@ -301,6 +311,10 @@ class RealLeanBackend(LeanBackend):
         else:
             # Mathlib (or no) imports: run against the warm env with Mathlib already loaded.
             cmd, env = body, self._base_env
+        if not (cmd or "").strip():
+            # Imports-only source (everything blanked against the warm env): nothing to elaborate.
+            return CompileResult(False, [Diagnostic("error", 0, 0,
+                                 "no declarations to compile (only imports)")])
         try:
             resp = self._run(self._Command(cmd=cmd, env=env), timeout=self._timeout)
         except TimeoutError:

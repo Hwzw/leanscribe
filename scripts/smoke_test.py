@@ -51,6 +51,11 @@ patched = repair_mod.apply(draft, "decide")
 c2 = backend.compile(patched)
 check("mock: patched (no hole) -> verified", c2.verified)
 
+# 3b) Empty source is a structured error, never a crash or a false 'verified' (an agent can
+#     call compile() with junk; the backend treats it as untrusted input, not an exception).
+c_empty = backend.compile("   \n  ")
+check("mock: empty source -> error, not verified", (not c_empty.verified) and bool(c_empty.errors))
+
 # 4) best-of-N candidate tactics are conditioned on the goal state
 cands = repair_mod.candidate_tactics(Sorry(3, 2, "⊢ 6 ∣ n ^ 3 - n"))
 check("candidate_tactics proposes arithmetic tactics for a dvd goal",
