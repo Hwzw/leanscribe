@@ -1,0 +1,16 @@
+# Lean project the warm REPL elaborates against. Mathlib is the lemma universe.
+#
+# IMPORTANT: `rev` must match the toolchain pinned in ./lean-toolchain (currently the
+# v4.30.0 toolchain ALREADY installed locally — avoids a multi-minute re-download). If you
+# bump this, copy Mathlib's own `lean-toolchain` for that tag. After cloning, fetch the
+# prebuilt cache so the first import is fast:  cd lean && lake exe cache get && lake build
+name = "leanscribe_lean"
+defaultTargets = ["LeanScribe"]
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4.git"
+rev = "v4.30.0"
+
+[[lean_lib]]
+name = "LeanScribe"

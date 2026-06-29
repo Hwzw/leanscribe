@@ -1,0 +1,23 @@
+# Secrets — never commit (rubric: no API keys in the repo)
+.env
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Lean / Mathlib build artifacts (huge; rebuilt via `lake exe cache get`)
+lean/.lake/
+lean/lake-packages/
+lean/build/
+
+# Eval / scratch outputs
+eval_results/
+*.png
+!docs/**/*.png
