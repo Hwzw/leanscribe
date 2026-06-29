@@ -63,8 +63,27 @@ def run() -> List[Row]:
     team = make_team(SETTINGS, backend)
     scribe = LeanScribe(backend=backend, team=team)
     for d in DEMO_BANK:  # type: DemoClaim
-        baseline = run_baseline(d.claim, backend, team)
-        full = scribe.run(d.claim).verified
+        try:
+            baseline = run_baseline(d.claim, backend, team)
+            full = scribe.run(d.claim).verified
+        except Exception as exc:
+            # A pathological claim can kill the warm REPL beyond restart (or otherwise raise).
+            # Never lose the rest of the bank: record this claim as a failure, rebuild the warm
+            # backend + team, and continue. (The isolated runner in scripts/phase2_bank_run.py
+            # gets this for free via subprocess isolation; the in-process path needs it explicit.)
+            print(f"  {d.id:24s} [{d.tier}]  ERROR {type(exc).__name__}: {str(exc)[:70]} — re-warming")
+            rows.append(Row(d.id, d.tier, False, False))
+            try:
+                backend.close()
+            except Exception:
+                pass
+            try:
+                backend = get_backend(SETTINGS)
+                team = make_team(SETTINGS, backend)
+                scribe = LeanScribe(backend=backend, team=team)
+            except Exception as exc2:
+                print(f"  re-warm failed ({type(exc2).__name__}); remaining claims will fail")
+            continue
         rows.append(Row(d.id, d.tier, baseline, full))
         print(f"  {d.id:24s} [{d.tier}]  baseline={'✓' if baseline else '·'}  "
               f"leanscribe={'✓' if full else '·'}")
