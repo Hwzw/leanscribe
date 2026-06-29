@@ -13,11 +13,11 @@ import os
 from dataclasses import asdict, dataclass
 from typing import Dict, List
 
-from ..agents import formalizer as formalizer_mod
-from ..agents import planner as planner_mod
 from ..agents.orchestrator import LeanScribe
+from ..agents.team import make_team
 from ..config import SETTINGS
 from ..mcp_server.lean_backend import get_backend
+from ..mcp_server.premise_search import search_premises
 from .demo_bank import DEMO_BANK, DemoClaim
 
 _OUT_DIR = "eval_results"
@@ -30,21 +30,40 @@ class Row:
     baseline_verified: bool      # one-shot Gemini, NO repair loop
     leanscribe_verified: bool    # full agent loop
 
+    @classmethod
+    def from_bank_dict(cls, d: dict) -> "Row":
+        """Adapt a scripts/phase2_bank_run.py result row to the eval Row shape.
+        LeanScribe counts only as verified if the kernel re-check passes AND no hole remains."""
+        full = bool(d.get("kernel_recheck_verified")) and not bool(d.get("has_hole"))
+        return cls(id=d["id"], tier=d.get("tier", "?"),
+                   baseline_verified=bool(d.get("baseline_verified")),
+                   leanscribe_verified=full)
 
-def run_baseline(claim: str) -> bool:
-    """One-shot: plan -> formalize -> compile ONCE. No repair, no decomposition.
-    This is the apples-to-apples 'just prompt an LLM' control."""
-    backend = get_backend(SETTINGS)
-    plan = planner_mod.stub(claim)
-    source = formalizer_mod.stub(plan)
+
+def run_baseline(claim: str, backend, team) -> bool:
+    """One-shot control: the SAME planner + formalizer the full loop uses, but compiled
+    exactly ONCE — no repair, no decomposition, no best-of-N, no verifier gate. The agent
+    loop is therefore the only independent variable between the two bars.
+
+    With LEANSCRIBE_AGENTS=live this is a genuine 'just prompt Gemini once' baseline (the
+    honest comparison for the writeup chart); with the stub team it is the deterministic
+    offline control. It even hands the baseline the retrieved premises, so the baseline is
+    a strong control and the measured lift is attributable purely to the loop."""
+    plan = team.plan(claim)
+    premises = search_premises(plan.statement or claim, settings=SETTINGS)
+    source = team.formalize(plan, premises)
     return backend.compile(source).verified
 
 
 def run() -> List[Row]:
     rows: List[Row] = []
-    scribe = LeanScribe()
+    # One warm backend + one team, shared by both arms: Mathlib warms once, and baseline and
+    # full run on identical agents so only the repair loop differs.
+    backend = get_backend(SETTINGS)
+    team = make_team(SETTINGS, backend)
+    scribe = LeanScribe(backend=backend, team=team)
     for d in DEMO_BANK:  # type: DemoClaim
-        baseline = run_baseline(d.claim)
+        baseline = run_baseline(d.claim, backend, team)
         full = scribe.run(d.claim).verified
         rows.append(Row(d.id, d.tier, baseline, full))
         print(f"  {d.id:24s} [{d.tier}]  baseline={'✓' if baseline else '·'}  "
@@ -88,21 +107,28 @@ def maybe_chart(summary: Dict[str, object], path: str) -> None:
     print(f"  wrote {path}")
 
 
-def main() -> None:
-    print(f"LeanScribe eval — backend={SETTINGS.backend}")
-    rows = run()
+def write_outputs(rows: List[Row], out_dir: str = _OUT_DIR) -> Dict[str, object]:
+    """Summarize rows, write results.json, and render the bar chart. Shared by `main()` and
+    by scripts/phase2_bank_run.py (which produces rows via `Row.from_bank_dict`)."""
     summary = summarize(rows)
-    os.makedirs(_OUT_DIR, exist_ok=True)
-    with open(os.path.join(_OUT_DIR, "results.json"), "w", encoding="utf-8") as fh:
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "results.json"), "w", encoding="utf-8") as fh:
         json.dump({"summary": summary, "rows": [asdict(r) for r in rows]}, fh, indent=2)
-    maybe_chart(summary, os.path.join(_OUT_DIR, "baseline_vs_leanscribe.png"))
+    maybe_chart(summary, os.path.join(out_dir, "baseline_vs_leanscribe.png"))
     print("-" * 60)
     print(f"  one-shot Gemini : {summary['baseline_rate']}%  "
           f"({summary['baseline_verified']}/{summary['n']})")
     print(f"  LeanScribe      : {summary['leanscribe_rate']}%  "
           f"({summary['leanscribe_verified']}/{summary['n']})")
-    if SETTINGS.backend == "mock":
-        print("  NOTE: mock numbers are illustrative — run with LEANSCRIBE_BACKEND=real.")
+    return summary
+
+
+def main() -> None:
+    print(f"LeanScribe eval — backend={SETTINGS.backend}, agents={SETTINGS.agents}")
+    summary = write_outputs(run())
+    if SETTINGS.backend == "mock" or SETTINGS.agents != "live":
+        print("  NOTE: numbers are illustrative — for the real figure run with "
+              "LEANSCRIBE_BACKEND=real LEANSCRIBE_AGENTS=live.")
 
 
 if __name__ == "__main__":

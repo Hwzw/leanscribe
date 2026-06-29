@@ -64,9 +64,23 @@ check("premise search finds a coprimality lemma", any("Coprime" in p.name for p 
 sk = skills.relevant_skills("⊢ n ≤ n + 1 with omega")
 check("relevant_skills surfaces the omega card", any("omega" in name for name in sk))
 
-# 7) End-to-end: the full agent loop verifies a claim in mock mode
+# 7) End-to-end: the full agent loop runs to completion in mock mode (control flow is sound).
+#    The stub planner emits a deliberately VACUOUS `: True` placeholder, so the anti-drift
+#    verifier MUST refuse to rubber-stamp it — the loop terminates without a false success.
 result = LeanScribe().run("For all natural numbers n, 6 divides n^3 - n.")
-check("end-to-end loop reaches 'verified'", result.verified)
+check("end-to-end loop completes and returns a Result", bool(result) and bool(result.status))
+check("verifier gate refuses the vacuous stub proof (anti-drift)", not result.verified)
+
+# 8) The deterministic spec-diff guard the kernel cannot provide: reject a weakened statement,
+#    accept a faithful one. (No LLM, no Lean — pure structural check.)
+from leanscribe.agents.verifier import deterministic_drift
+_spec = "theorem t : Irrational (Real.sqrt 2)"
+check("drift guard flags a vacuous `: True` proof",
+      deterministic_drift(_spec, "theorem t : True := trivial") is not None)
+check("drift guard flags a dropped predicate",
+      deterministic_drift(_spec, "theorem t : (2:ℕ) = 2 := rfl") is not None)
+check("drift guard accepts a faithful statement",
+      deterministic_drift(_spec, "theorem t : Irrational (Real.sqrt 2) := irrational_sqrt_two") is None)
 
 print("\n" + ("-" * 50))
 if _failures:

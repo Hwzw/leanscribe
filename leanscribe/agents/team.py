@@ -318,11 +318,19 @@ class LiveTeam:
             obj = extract_json(raw)
             if obj is None or "passed" not in obj:
                 raise ValueError(f"verifier returned no usable JSON: {raw[:200]!r}")
-            return VerifierResult(
+            verdict = VerifierResult(
                 passed=bool(obj.get("passed")),
                 back_translation=str(obj.get("back_translation", "")).strip(),
                 reason=str(obj.get("reason", "")).strip(),
                 corrected_spec=(obj.get("corrected_spec") or None))
+            # Independent deterministic guard: a structural spec-diff (no LLM) overrides a
+            # too-lenient model "pass", so statement drift can't slip through self-judgment.
+            drift = verifier_mod.deterministic_drift(statement, source)
+            if drift and verdict.passed:
+                return VerifierResult(False, verdict.back_translation,
+                                      f"deterministic spec-diff overrides LLM pass: {drift}",
+                                      corrected_spec=statement)
+            return verdict
         except Exception as exc:
             _warn("verifier", exc)
             return verifier_mod.stub(claim, statement, source)

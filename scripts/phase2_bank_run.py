@@ -3,11 +3,15 @@
 
 Two modes:
 
-  * orchestrator (default):  `python phase2_bank_run.py <id> [<id> ...]`
+  * orchestrator (default):  `python phase2_bank_run.py <id> [<id> ...]`  (or `all`)
         Runs each claim in its OWN subprocess with an OS-level timeout. Any hang (a stalled
         Gemini request, a runaway tool loop, a wedged Lean REPL) is KILLED and recorded as
         "timeout"; the bank continues. This is the guarantee that a run can never silently
-        hang for hours. Writes a JSON array to $LEANSCRIBE_BANK_OUT (or stdout).
+        hang for hours. Writes a JSON array to $LEANSCRIBE_BANK_OUT (or stdout) AND renders
+        the writeup figure (eval_results/results.json + baseline_vs_leanscribe.png). Pass
+        `all` for the full 11-claim bank. Each worker also runs an honest one-shot baseline
+        (same agents, no repair loop), so the figure is a fair "prompt Gemini once" vs.
+        "full agent loop" comparison.
 
   * worker:  `python phase2_bank_run.py --one <id> --out <path>`
         Warms one Lean REPL, runs exactly one claim, writes a 1-element JSON array to <path>.
@@ -41,6 +45,7 @@ def err(msg):
 def _timeout_row(d):
     return {"id": d.id, "claim": d.claim, "tier": d.tier,
             "expected_statement": d.expected_statement, "status": "timeout",
+            "baseline_verified": False,
             "loop_verified": False, "kernel_recheck_verified": False, "iterations": 0,
             "has_hole": False, "back_translation": "", "source": "",
             "error": f"hard per-claim timeout after {PER_CLAIM_TIMEOUT:.0f}s"}
@@ -69,10 +74,21 @@ def run_one(claim_id, out_path):
     err(f"worker: warm REPL up; running [{d.id}] (model={SETTINGS.model_strong})")
 
     from leanscribe.agents.orchestrator import LeanScribe
-    res = LeanScribe(backend=backend).run(d.claim)
+    from leanscribe.agents.team import make_team
+    from leanscribe.eval.run_eval import run_baseline
+
+    # Share ONE warm backend + ONE live team across both arms. The honest baseline is the
+    # SAME planner+formalizer compiled exactly once (no repair) — so the only difference from
+    # the full run is the agent loop, and the measured lift is attributable to it alone.
+    team = make_team(SETTINGS, backend)
+    baseline_verified = run_baseline(d.claim, backend, team)
+    err(f"worker: baseline one-shot verified={baseline_verified}")
+
+    res = LeanScribe(backend=backend, team=team).run(d.claim)
     recheck = backend.compile(res.source).verified
     row = {"id": d.id, "claim": d.claim, "tier": d.tier,
            "expected_statement": d.expected_statement, "status": res.status,
+           "baseline_verified": bool(baseline_verified),
            "loop_verified": bool(res.verified), "kernel_recheck_verified": bool(recheck),
            "iterations": res.iterations,
            "has_hole": bool(re.search(r"\b(sorry|admit)\b", res.source)),
@@ -82,7 +98,7 @@ def run_one(claim_id, out_path):
         json.dump([row], fh)
     mark = "✓" if row["kernel_recheck_verified"] and not row["has_hole"] else "✗"
     err(f"worker: {mark} [{d.id}] status={row['status']} verified={row['kernel_recheck_verified']} "
-        f"iters={row['iterations']}")
+        f"baseline={row['baseline_verified']} iters={row['iterations']}")
     return 0
 
 
@@ -90,7 +106,10 @@ def run_one(claim_id, out_path):
 def orchestrate(ids):
     from leanscribe.eval.demo_bank import DEMO_BANK, by_tier
     by_id = {d.id: d for d in DEMO_BANK}
-    claims = [by_id[i] for i in ids if i in by_id] if ids else by_tier("A")
+    if ids == ["all"]:                       # `phase2_bank_run.py all` -> the full 11-claim bank
+        claims = list(DEMO_BANK)
+    else:
+        claims = [by_id[i] for i in ids if i in by_id] if ids else by_tier("A")
 
     scratch = os.path.join(
         os.environ.get("TMPDIR", "/tmp"), "leanscribe_bank")
@@ -125,7 +144,19 @@ def orchestrate(ids):
                             "error": "worker wrote no output"})
 
     n_ok = sum(1 for r in results if r["kernel_recheck_verified"] and not r["has_hole"])
-    err(f"\n{n_ok}/{len(results)} kernel-verified, hole-free")
+    n_base = sum(1 for r in results if r.get("baseline_verified"))
+    err(f"\n{n_base}/{len(results)} one-shot baseline · {n_ok}/{len(results)} LeanScribe "
+        f"(kernel-verified, hole-free)")
+
+    # Render the writeup figure: baseline (one-shot Gemini) vs LeanScribe (full loop).
+    try:
+        from leanscribe.eval.run_eval import Row, write_outputs
+        write_outputs([Row.from_bank_dict(r) for r in results],
+                      out_dir=os.path.join(_ROOT, "eval_results"))
+        err("wrote eval_results/results.json + baseline_vs_leanscribe.png")
+    except Exception as exc:
+        err(f"(eval chart skipped: {exc!r})")
+
     payload = json.dumps(results, indent=2)
     out = os.environ.get("LEANSCRIBE_BANK_OUT")
     if out:
