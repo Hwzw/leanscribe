@@ -67,7 +67,7 @@ The core oracle abstraction and the full repair loop run against a **determinist
 oracle**, so you can see the control flow immediately:
 
 ```bash
-python3 scripts/smoke_test.py                      # 8 checks, stdlib only
+python3 scripts/smoke_test.py                      # dependency-free core checks
 PYTHONPATH=. python3 -m leanscribe.agents.orchestrator "For all n, 6 divides n^3 - n."
 PYTHONPATH=. python3 -m leanscribe.eval.run_eval    # baseline (one-shot) vs full LeanScribe
 ```
@@ -95,6 +95,23 @@ leanscribe-eval                         # writes eval_results/baseline_vs_leansc
 
 The ADK graph for `adk web` / Agents CLI / Agent Runtime is built by
 [`build_root_agent()`](leanscribe/agents/orchestrator.py) (expose it as `root_agent`).
+
+## Live trace UI
+
+Watch the loop work, step by step — **plan → premises → formalize → compile (with structured
+diagnostics) → best-of-N repair → anti-drift verify** — in the browser:
+
+```bash
+pip install -e '.[ui]'                  # adds Streamlit
+leanscribe-ui                           # or: streamlit run leanscribe/ui/app.py
+```
+
+Type a claim or upload a `.txt`/`.md` of claims (one per line); pick the **mock** oracle for
+an instant no-Lean demo or **real** for kernel-checked proofs. The example menu includes the
+tiered demo bank and a **Putnam-style** bank. Every row in the trace is one event from the
+orchestrator's `on_event` hook — nothing staged. (Efficiency: the live loop defaults to
+`LEANSCRIBE_AGENT_TOOLS=none` — the orchestrator owns every oracle call, one Gemini round-trip
+per step — and memoizes compiles, so best-of-N / re-formalize revisits are free cache hits.)
 
 ## Project layout
 
@@ -124,6 +141,14 @@ A formalization assistant for **elementary number theory and basic algebra** (di
 congruences, gcd/coprimality, small inequalities) — *not* a general or research-level
 prover. The demo bank ([`eval/demo_bank.py`](leanscribe/eval/demo_bank.py)) is tiered:
 Tier A live-demo-safe, Tier B for the success-rate stat, Tier C honest near-misses.
+
+**Putnam-style breadth** ([`eval/putnam_bank.py`](leanscribe/eval/putnam_bank.py), run with
+`LEANSCRIBE_EVAL_BANK=putnam`): no system fully *proves* most Putnam problems, and LeanScribe
+is no exception. What it does do — honestly — is **formalize the statement** faithfully (the
+anti-drift verifier guards fidelity), **prove the tractable subset** (`nlinarith`/`positivity`/
+library lemmas), and on the hard ones hand back a **faithful statement + a localized `sorry`**
+rather than a confident wrong proof. The production target is the public **PutnamBench**
+dataset — same `DemoClaim` shape, drop-in.
 
 ## Status
 

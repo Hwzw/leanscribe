@@ -25,11 +25,14 @@ lean = ["lean-interact>=0.11.4"]         # warm REPL bridge -> leanprover-commun
 agents = ["google-adk>=2.3.0"]          # multi-agent orchestration on Gemini (ADK 2.x)
 mcp = ["mcp>=1.28.0"]                     # FastMCP server runtime
 eval = ["matplotlib>=3.8"]              # the baseline-vs-LeanScribe bar chart
-all = ["lean-interact>=0.11.4", "google-adk>=2.3.0", "mcp>=1.28.0", "matplotlib>=3.8"]
+ui = ["streamlit>=1.40"]                 # the live-trace UI (leanscribe-ui)
+all = ["lean-interact>=0.11.4", "google-adk>=2.3.0", "mcp>=1.28.0", "matplotlib>=3.8",
+       "streamlit>=1.40"]
 
 [project.scripts]
 leanscribe-mcp = "leanscribe.mcp_server.server:main"   # start the Lean MCP server (stdio)
 leanscribe-eval = "leanscribe.eval.run_eval:main"      # baseline vs full success-rate
+leanscribe-ui = "leanscribe.ui:main"                   # live-trace Streamlit UI
 leanscribe = "leanscribe.agents.orchestrator:cli"      # prove one claim end-to-end
 
 [tool.setuptools.packages.find]
