@@ -87,6 +87,40 @@ check("drift guard flags a dropped predicate",
 check("drift guard accepts a faithful statement",
       deterministic_drift(_spec, "theorem t : Irrational (Real.sqrt 2) := irrational_sqrt_two") is None)
 
+# 9) Compile cache: identical source against the constant oracle is served, not recomputed.
+cache_backend = MockLeanBackend()
+_src = "import Mathlib\n\ntheorem c : 2 + 2 = 4 := by decide\n"
+_r1 = cache_backend.compile(_src)
+_r2 = cache_backend.compile(_src)
+check("compile cache returns the same object on a repeat", _r1 is _r2)
+check("compile cache records a hit", cache_backend._cache.hits >= 1)
+
+# 10) The on_event trace hook streams the pipeline stages (decoupled; the UI consumes this).
+_events = []
+LeanScribe(backend=MockLeanBackend()).run("For every n, 2 divides n^2 + n.",
+                                          on_event=_events.append)
+_stages = [e.get("stage") for e in _events]
+for _s in ("start", "plan", "premises", "formalize", "compile", "done"):
+    check(f"trace emits '{_s}'", _s in _stages)
+check("trace ends on a 'done' carrying a status",
+      bool(_events) and _events[-1].get("stage") == "done" and bool(_events[-1].get("status")))
+
+# 11) Putnam-grade repair: goal shape -> competition tactics (nonlinear arith / ring).
+_ineq = repair_mod.candidate_tactics(Sorry(1, 0, "⊢ 2 * a * b ≤ a ^ 2 + b ^ 2"))
+check("candidate_tactics offers nlinarith for an inequality goal", "nlinarith" in _ineq)
+_eq = repair_mod.candidate_tactics(Sorry(1, 0, "⊢ (a + b) ^ 2 = a ^ 2 + 2 * a * b + b ^ 2"))
+check("candidate_tactics offers ring for an equality goal", "ring" in _eq)
+
+# 12) Anti-drift EXIT gate (regression): a proof that only becomes kernel-verified on the
+#     FINAL iteration must STILL face the verifier. With max_iters=3 the loop ends exactly on a
+#     repair step that closes the vacuous stub — it must report drift, not a false 'verified'.
+from leanscribe.config import Budget
+_r3 = LeanScribe(backend=MockLeanBackend(),
+                 budget=Budget(max_iters=3, best_of_n=3, wall_clock_s=180)
+                 ).run("For every n, 2 divides n^2 + n.")
+check("exit gate: a last-iteration 'verified' still faces the anti-drift verifier",
+      (not _r3.verified) and _r3.status == "drift")
+
 print("\n" + ("-" * 50))
 if _failures:
     print(f"{FAIL} {_failures} check(s) failed")

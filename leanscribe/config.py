@@ -56,12 +56,18 @@ class Settings:
     # Agent layer: "stub" runs the deterministic offline reference loop (no Gemini, used by
     # CI/smoke); "live" drives the four ADK LlmAgents against Gemini at the orchestrator's
     # stub call-sites. `agent_tools` chooses how the live agents reach the Lean toolchain:
-    #   "function" — in-process FunctionTools bound to the orchestrator's single warm backend
-    #                (one oracle, fast; the default for the live loop / acceptance), or
-    #   "mcp"      — a `leanscribe-mcp` subprocess via MCPToolset (the deployable surface), or
-    #   "none"     — no tools (premises are injected into the prompt instead).
+    #   "none"     — DEFAULT for the in-process loop. The agents are pure generators; the
+    #                ORCHESTRATOR owns every compile / search / run_tactic call (one oracle,
+    #                one Gemini round-trip per step). This is both the fastest path and the
+    #                most legible one — each step is a single observable event for the UI.
+    #                (Giving the agents the tools too made them tool-loop compile->model->
+    #                compile, duplicating the orchestrator's work and stalling on API latency.)
+    #   "function" — in-process FunctionTools bound to the orchestrator's warm backend; lets an
+    #                agent self-iterate before handing back (slower, redundant with the loop).
+    #   "mcp"      — a `leanscribe-mcp` subprocess via MCPToolset (the deployable surface for
+    #                `adk web` / Antigravity / Agent Runtime; build_root_agent uses this).
     agents: str = os.environ.get("LEANSCRIBE_AGENTS", "stub")          # "stub" | "live"
-    agent_tools: str = os.environ.get("LEANSCRIBE_AGENT_TOOLS", "function")  # function|mcp|none
+    agent_tools: str = os.environ.get("LEANSCRIBE_AGENT_TOOLS", "none")  # none|function|mcp
     app_name: str = os.environ.get("LEANSCRIBE_APP_NAME", "leanscribe")
 
     backend: str = os.environ.get("LEANSCRIBE_BACKEND", "mock")  # "mock" | "real"
@@ -74,6 +80,13 @@ class Settings:
 
     compile_timeout_s: float = float(os.environ.get("LEANSCRIBE_COMPILE_TIMEOUT_S", "30"))
     compile_mem_mb: int = int(os.environ.get("LEANSCRIBE_COMPILE_MEM_MB", "4096"))
+
+    # Memoize the warm REPL: identical source against the (constant) Mathlib env always yields
+    # the identical result, so best-of-N and re-formalize iterations that revisit a source — and
+    # run_tactic's internal recompile — become free cache hits instead of fresh ~hundreds-of-ms
+    # elaborations. The cache survives a REPL restart (same Mathlib => same answers).
+    compile_cache: bool = _flag("LEANSCRIBE_COMPILE_CACHE", True)
+    compile_cache_size: int = int(os.environ.get("LEANSCRIBE_COMPILE_CACHE_SIZE", "512"))
 
     # The ONE-TIME Mathlib warm-up. Loading ~7.8GB of oleans is fast when they're in the OS
     # page cache (~2min) but can take 8-9min COLD (after a reboot or cache eviction), so this

@@ -242,7 +242,7 @@ class LiveTeam:
         async def _bounded() -> str:
             return await asyncio.wait_for(_go(), timeout=self.settings.agent_call_timeout_s)
 
-        return asyncio.run(_bounded())
+        return _run_async(_bounded())
 
     # -- the four call-sites -------------------------------------------------------
     def plan(self, claim: str) -> Plan:
@@ -354,6 +354,36 @@ def _parse_tactic_list(text: str) -> List[str]:
             pass
     # Last resort: line-per-tactic.
     return [ln.strip(" -*\t") for ln in body.splitlines() if ln.strip()][:6]
+
+
+def _run_async(coro):
+    """Await `coro` to completion, tolerant of an already-running event loop.
+
+    The CLI / eval call from a plain thread (no loop) -> `asyncio.run`. The Streamlit UI (and
+    Jupyter) may already be running an event loop in the script thread, where `asyncio.run`
+    raises 'cannot be called from a running event loop'; there we run the coroutine to
+    completion on a private loop in a short-lived worker thread, so the live agents work
+    unchanged under the UI. Exceptions propagate to the calling thread."""
+    import asyncio
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)            # the normal path: no loop here
+    import threading
+    box: dict = {}
+
+    def _worker() -> None:
+        try:
+            box["value"] = asyncio.run(coro)
+        except BaseException as exc:        # re-raise in the caller, don't swallow
+            box["error"] = exc
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    t.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value", "")
 
 
 def _warn(stage: str, exc: Exception) -> None:

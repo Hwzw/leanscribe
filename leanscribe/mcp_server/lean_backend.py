@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 import time
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from typing import Dict, List, Optional
 
 from ..config import SETTINGS, Settings
@@ -26,6 +27,44 @@ _BLOCK_COMMENT = re.compile(r"/-.*?-/", re.DOTALL)
 
 def _strip_comments(src: str) -> str:
     return _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", src))
+
+
+class _CompileCache:
+    """A bounded LRU over compile() results, keyed by the exact source string.
+
+    Soundness: the warm Mathlib env is constant for the REPL process's lifetime (and identical
+    after any re-warm), so a source's CompileResult is a *pure function* of the source. The
+    best-of-N selector and the re-formalize loop routinely re-present a source they have already
+    compiled (and run_tactic recompiles the source it was handed) — memoizing turns each of
+    those into a free hit instead of a fresh elaboration. Results are read-only to every caller,
+    so sharing one object across hits is safe.
+    """
+
+    def __init__(self, maxsize: int = 512, enabled: bool = True) -> None:
+        self.maxsize = max(0, int(maxsize))
+        self.enabled = bool(enabled) and self.maxsize > 0
+        self._d: "OrderedDict[str, CompileResult]" = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, source: str) -> Optional[CompileResult]:
+        if not self.enabled:
+            return None
+        hit = self._d.get(source)
+        if hit is None:
+            self.misses += 1
+            return None
+        self._d.move_to_end(source)
+        self.hits += 1
+        return hit
+
+    def put(self, source: str, result: CompileResult) -> None:
+        if not self.enabled:
+            return
+        self._d[source] = result
+        self._d.move_to_end(source)
+        while len(self._d) > self.maxsize:
+            self._d.popitem(last=False)
 
 
 class LeanBackend(ABC):
@@ -54,7 +93,21 @@ class MockLeanBackend(LeanBackend):
 
     _ARITH = re.compile(r"[≤<≥>]|∣|dvd|Nat\.|Int\.|ZMod|gcd|Coprime", re.IGNORECASE)
 
+    def __init__(self, settings: Settings = SETTINGS) -> None:
+        # Same memoization contract as the real backend (deterministic source -> result), so the
+        # cache path is exercised offline and the mock-mode UI behaves like the real one.
+        self._cache = _CompileCache(settings.compile_cache_size, settings.compile_cache)
+
     def compile(self, source: str) -> CompileResult:
+        key = source or ""
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        result = self._compile_uncached(source)
+        self._cache.put(key, result)
+        return result
+
+    def _compile_uncached(self, source: str) -> CompileResult:
         t0 = time.perf_counter()
         if not (source or "").strip():
             # Empty source must not silently "verify" — mirror the real backend's guard.
@@ -139,8 +192,12 @@ _IMPORT_LINE = re.compile(r"^\s*import\s+(\S+)")
 _TRY_THIS = re.compile(r"Try this:\s*(.+)", re.DOTALL)
 # the REPL prefixes a `Try this:` suggestion with a `[apply]`/`[exact]` source marker
 _LEAD_MARKER = re.compile(r"^\[[^\]]*\]\s*")
-# cheap -> expensive: stop at the first tactic that closes the goal.
-_PROBE_TACTICS = ("omega", "decide", "simp", "norm_num", "exact?", "apply?")
+# cheap -> expensive: stop at the FIRST tactic that closes the goal. This is the deterministic
+# hammer (no hint arguments), so it stays cheap-first and bounded — `ring`/`linarith` widen it to
+# competition algebra/linear-arithmetic goals while still failing fast on a goal they don't fit.
+# The hint-bearing heavy closers a Putnam goal needs (`nlinarith [sq_nonneg ..]`, `positivity`,
+# `gcongr`, `polyrith`) are proposed by the LLM repair agent / candidate_tactics, not probed blind.
+_PROBE_TACTICS = ("omega", "decide", "norm_num", "ring", "linarith", "simp", "exact?", "apply?")
 
 
 def _split_leading_imports(src: str) -> tuple:
@@ -233,6 +290,9 @@ class RealLeanBackend(LeanBackend):
         self._server = LeanServer(self._config)
         self._base_env = None
         self._restarts = 0
+        # Memoize compiles: best-of-N / re-formalize routinely revisit a source, and run_tactic
+        # recompiles the source it is handed — all free hits against the constant Mathlib env.
+        self._cache = _CompileCache(settings.compile_cache_size, settings.compile_cache)
         self._warm()
 
     def _warm(self) -> None:
@@ -297,6 +357,17 @@ class RealLeanBackend(LeanBackend):
             return self._server.run(request, timeout=timeout)
 
     def compile(self, source: str) -> CompileResult:
+        # Free hit when best-of-N / re-formalize (or run_tactic's internal recompile) revisits a
+        # source already elaborated against this constant Mathlib env. Keyed on the raw source.
+        key = source or ""
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        result = self._compile_uncached(source)
+        self._cache.put(key, result)
+        return result
+
+    def _compile_uncached(self, source: str) -> CompileResult:
         t0 = time.perf_counter()
         # Untrusted input: a live agent can call this tool with empty/whitespace source. An
         # empty REPL Command fails pydantic validation and would crash the backend, so return

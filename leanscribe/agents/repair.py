@@ -33,20 +33,36 @@ def candidate_tactics(target: Sorry, premises: Optional[List] = None,
     """Ordered closing tactics to try for `target`, conditioned on its goal state.
 
     The offline heuristic mirrors the REPAIR prompt: shape the goal -> a tactic. The real
-    ADK agent generates these with Gemini; both feed the same best-of-N selection."""
-    goal = (target.goal_state or "").lower()
+    ADK agent generates these with Gemini; both feed the same best-of-N selection. ORDER
+    matters: the orchestrator only compiles the first `best_of_n`, so the most-likely closer
+    for the detected shape leads. The hintless competition closers (`nlinarith`, `positivity`,
+    `gcongr`) sit here; the LLM repair agent supplies the hint-bearing variants when needed."""
+    raw = target.goal_state or ""
+    goal = raw.lower()
     cands: List[str] = []
     if tactic_suggestion:
         cands.append(tactic_suggestion)
-    if any(s in goal for s in ("≤", "<", "≥", ">", "∣", "dvd", "+", "-", "*")):
-        cands += ["omega", "decide", "norm_num"]
-    if premises:
+
+    has_ineq = any(s in raw for s in ("≤", "<", "≥", ">"))
+    has_dvd = ("∣" in raw) or ("dvd" in goal)
+    has_eq = "=" in raw
+    has_arith = has_dvd or has_ineq or any(s in raw for s in ("+", "-", "*", "%", "^"))
+
+    if has_ineq:                          # competition inequalities: try nonlinear first
+        cands += ["nlinarith", "linarith", "positivity", "gcongr"]
+    if has_dvd:
+        cands += ["omega", "decide"]
+    if has_eq and not has_ineq:           # ring / field identities
+        cands += ["ring", "field_simp", "ring_nf"]
+    if has_arith:
+        cands += ["omega", "norm_num"]
+    if premises:                          # retrieved lemmas, verbatim
         cands += [f"exact {p.name}" for p in premises[:2] if getattr(p, "name", "")]
-    cands += ["simp", "exact?"]
-    # de-dup, preserve order
-    seen, out = set(), []
+    cands += ["simp", "decide", "exact?"]  # general fallbacks
+
+    seen, out = set(), []                 # de-dup, preserve order
     for c in cands:
-        if c not in seen:
+        if c and c not in seen:
             seen.add(c)
             out.append(c)
     return out

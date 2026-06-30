@@ -19,8 +19,19 @@ from ..config import SETTINGS
 from ..mcp_server.lean_backend import get_backend
 from ..mcp_server.premise_search import search_premises
 from .demo_bank import DEMO_BANK, DemoClaim
+from .putnam_bank import PUTNAM_BANK
 
 _OUT_DIR = "eval_results"
+
+
+def select_bank(name: str = "demo") -> List[DemoClaim]:
+    """Pick the claim bank by name (LEANSCRIBE_EVAL_BANK): demo | putnam | all."""
+    name = (name or "demo").lower()
+    if name == "putnam":
+        return list(PUTNAM_BANK)
+    if name in ("all", "both"):
+        return list(DEMO_BANK) + list(PUTNAM_BANK)
+    return list(DEMO_BANK)
 
 
 @dataclass
@@ -55,14 +66,14 @@ def run_baseline(claim: str, backend, team) -> bool:
     return backend.compile(source).verified
 
 
-def run() -> List[Row]:
+def run(bank: List[DemoClaim] = DEMO_BANK) -> List[Row]:
     rows: List[Row] = []
     # One warm backend + one team, shared by both arms: Mathlib warms once, and baseline and
     # full run on identical agents so only the repair loop differs.
     backend = get_backend(SETTINGS)
     team = make_team(SETTINGS, backend)
     scribe = LeanScribe(backend=backend, team=team)
-    for d in DEMO_BANK:  # type: DemoClaim
+    for d in bank:  # type: DemoClaim
         try:
             baseline = run_baseline(d.claim, backend, team)
             full = scribe.run(d.claim).verified
@@ -143,8 +154,11 @@ def write_outputs(rows: List[Row], out_dir: str = _OUT_DIR) -> Dict[str, object]
 
 
 def main() -> None:
-    print(f"LeanScribe eval — backend={SETTINGS.backend}, agents={SETTINGS.agents}")
-    summary = write_outputs(run())
+    bank_name = os.environ.get("LEANSCRIBE_EVAL_BANK", "demo")
+    bank = select_bank(bank_name)
+    print(f"LeanScribe eval — backend={SETTINGS.backend}, agents={SETTINGS.agents}, "
+          f"bank={bank_name} (n={len(bank)})")
+    summary = write_outputs(run(bank))
     if SETTINGS.backend == "mock" or SETTINGS.agents != "live":
         print("  NOTE: numbers are illustrative — for the real figure run with "
               "LEANSCRIBE_BACKEND=real LEANSCRIBE_AGENTS=live.")
