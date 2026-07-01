@@ -169,6 +169,20 @@ search_premises("⊢ Nat.Coprime (m ^ k) n")
 search_premises("⊢ Nat.Coprime (m ^ k) n")
 check("premise search cache serves a repeated query", _ps._STATS["hits"] > _hits0)
 
+# 18) Loogle query: extract the Mathlib identifiers from a goal (loogle is a name/type search,
+#     not NL) — the format that actually returns the closing lemma. (leansearch's API is 404.)
+from leanscribe.mcp_server.premise_search import _loogle_query
+check("loogle query extracts salient identifiers, AND-joined",
+      _loogle_query("⊢ Irrational (Real.sqrt 2)") == "Irrational, Real.sqrt")
+
+# 19) Coercion repair + card: a goal with a `↑` cast surfaces norm_cast/push_cast and fires the
+#     coercions skill card (the one recurring knowledge gap the failure diagnosis found).
+_cast = repair_mod.candidate_tactics(Sorry(1, 0, "⊢ 1 + ↑(k + 1) * x = 1 + (↑k + 1) * x"))
+check("candidate_tactics offers norm_cast/push_cast for a coercion goal",
+      "norm_cast" in _cast and "push_cast" in _cast)
+check("coercions-and-casts skill card triggers on a `↑` goal",
+      "coercions-and-casts" in skills.relevant_skills("⊢ 1 + ↑k * x ≤ (1 + x) ^ k"))
+
 print("\n" + ("-" * 50))
 if _failures:
     print(f"{FAIL} {_failures} check(s) failed")

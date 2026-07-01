@@ -7,6 +7,7 @@ error text, which is the whole point.
 """
 from __future__ import annotations
 
+import re
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from typing import Dict, List
@@ -53,12 +54,30 @@ def _mock_search(query: str, limit: int) -> List[Premise]:
                                     "No curated hit; let the tactic engine try.", 0.1)]
 
 
+_LOOGLE_IDENT = re.compile(r"\b[A-Z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_']+)*\b")
+
+
+def _loogle_query(query: str) -> str:
+    """Loogle is a type/name search, NOT natural language. Extract the Mathlib-style identifiers
+    (Irrational, Real.sqrt, Nat.Coprime, Finset.range) from the statement/goal and AND them —
+    loogle's 'declarations mentioning …' mode, which surfaces the relevant lemma (verified:
+    `Irrational, Real.sqrt` -> Nat.Prime.irrational_sqrt; `Even, Add` -> Even.add_self). Falls back
+    to a trimmed raw query for pure-operator goals (those are closed by nlinarith/omega, not a named
+    lemma, so retrieval matters less there)."""
+    seen, idents = set(), []
+    for x in _LOOGLE_IDENT.findall(query or ""):
+        if x not in seen:
+            seen.add(x)
+            idents.append(x)
+    return ", ".join(idents[:4]) if idents else (query or "").strip()[:80]
+
+
 def _loogle_search(query: str, limit: int, settings: Settings) -> List[Premise]:
     import httpx  # lazy
-    r = httpx.get(settings.loogle_url, params={"q": query}, timeout=10.0)
+    r = httpx.get(settings.loogle_url, params={"q": _loogle_query(query)}, timeout=15.0)
     r.raise_for_status()
     out: List[Premise] = []
-    for hit in (r.json().get("hits") or [])[:limit]:
+    for hit in (r.json().get("hits") or [])[:limit]:   # loogle returns {"error": …} (no hits) on a bad query
         out.append(Premise(name=hit.get("name", ""), signature=hit.get("type", ""),
                            doc=hit.get("doc", ""), score=1.0))
     return out
@@ -80,9 +99,13 @@ def _leansearch_search(query: str, limit: int, settings: Settings) -> List[Premi
 def _search_uncached(query: str, kind: str, limit: int, settings: Settings) -> List[Premise]:
     try:
         if settings.search == "loogle":
-            return _loogle_search(query, limit, settings)
-        if settings.search == "leansearch":
-            return _leansearch_search(query, limit, settings)
+            hits = _loogle_search(query, limit, settings)
+            if hits:                       # empty (bad query / no match) -> curated mock, not nothing
+                return hits
+        elif settings.search == "leansearch":
+            hits = _leansearch_search(query, limit, settings)
+            if hits:
+                return hits
     except Exception as exc:  # network down, schema drift, offline sandbox
         import sys
         print(f"[leanscribe] premise search '{settings.search}' failed ({exc!r}); mock.",

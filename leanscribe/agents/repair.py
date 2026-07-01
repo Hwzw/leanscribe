@@ -46,8 +46,11 @@ def candidate_tactics(target: Sorry, premises: Optional[List] = None,
     has_ineq = any(s in raw for s in ("≤", "<", "≥", ">"))
     has_dvd = ("∣" in raw) or ("dvd" in goal)
     has_eq = "=" in raw
+    has_cast = ("↑" in raw) or ("cast" in goal)
     has_arith = has_dvd or has_ineq or any(s in raw for s in ("+", "-", "*", "%", "^"))
 
+    if has_cast:                          # normalize coercions FIRST — norm_cast may close outright;
+        cands += ["norm_cast", "push_cast"]  # push_cast reshapes ↑(k+1)->↑k+1 for the next tactic
     if has_ineq:                          # competition inequalities: try nonlinear first
         cands += ["nlinarith", "linarith", "positivity", "gcongr"]
     if has_dvd:
