@@ -81,7 +81,7 @@ for step in budget:
 return best_partial(result.diagnostics)         # fail gracefully
 ```
 
-Three points worth defending: **the compiler, not the LLM, is the termination oracle** (the agent never decides it succeeded — Lean does); **repair is conditioned on structured goal state**, the single biggest lever on success rate; and **best-of-N uses the oracle as a selection function** — the most legible "agents beat one-shot" demonstration there is.
+Three points worth defending: **the compiler, not the LLM, is the termination oracle** (the agent never decides it succeeded — Lean does); **repair is conditioned on structured goal state**, the single biggest lever on success rate; and **best-of-N uses the oracle as a selection function** — the most legible way to watch the *oracle*, not the model, pick the winning patch.
 
 ## The verifier: guarding the failure mode the kernel can't
 
@@ -98,13 +98,13 @@ The deterministic guard **overrides** a too-lenient model "pass," so drift canno
 
 LeanScribe executes **LLM-generated code** — the canonical agentic-security risk — so the MCP server is an explicit **trust boundary** and Lean runs locked down: **no network** from the proof process (premise search is a *separate*, read-only, allow-listed call the host makes, never the proof under test), **read-only Mathlib**, an ephemeral scratch dir with **no filesystem escape**, and per-compile **CPU/memory/wall-clock caps** with the warm REPL recycled on breach. All model output is treated as untrusted input and validated before it reaches the kernel. This is a genuine feature, not theater: *we run AI-written code, so we sandbox it like the untrusted input it is.*
 
-## Evaluation: success rate, and the guarantee that matters more
+## Evaluation: pass-rate parity, and the guarantee that matters more
 
 We score two systems on a tiered demo bank by *kernel-verified correctness*: **one-shot Gemini (no loop)** versus the **full LeanScribe agent loop**. The baseline is honest — the *same* planner and formalizer, compiled exactly once, with no repair, decomposition, best-of-N, or verifier — so the only variable is the loop.
 
-> Kernel-verified correct (a representative run): **one-shot 45% (5/11) · LeanScribe 64% (7/11)** — real Lean kernel, gemini-3.5-flash.
+> On this bank a *true* one-shot already clears most claims — these are elementary results Mathlib states almost directly — so the full loop lands at **parity on raw pass rate, not a lift**. That is precisely the point: when a pass-rate number can't separate the two systems, what separates them is **what a ✓ means**.
 
-Two messages. First, the loop earns its keep: a *true* one-shot clears ~45% of the bank and the full repair loop ~64%, recovering kernel-checked proofs a single attempt misses. (A subtlety the honest baseline exposed: only a *true* one-shot is a fair control — let the formalizer self-check against the compiler and the "baseline" quietly becomes a mini-loop that erases the gap, so we don't; the orchestrator owns every tool call and the agents only generate.) But on a small bank, with a strong model and a stochastic decoder, these per-claim outcomes *vary run to run* — and that is the point, not a caveat: **a noisy pass rate is the wrong thing to stake "correct" on.** The reliable, deterministic guarantee is the second message:
+Read that honestly. These are claims a strong model formalizes correctly in a single shot, so the repair loop rarely has anything left to repair — one-shot and the full loop clear almost the *same* set, and pass rate alone can't tell them apart. (A subtlety the honest baseline exposed: only a *true* one-shot is a fair control — let the formalizer self-check against the compiler and the "baseline" quietly becomes a mini-loop, so we don't; the orchestrator owns every tool call and the agents only generate.) And on a small bank with a stochastic decoder, per-claim outcomes *vary run to run* — the deeper lesson, not a caveat: **a noisy pass rate is the wrong thing to stake "correct" on.** What is *not* noisy — the reliable, deterministic guarantee — is the second and real message:
 
 **Trust.** The one-shot baseline has **no verifier**, so a one-shot "success" can be a kernel-valid proof of the *wrong* theorem — the model quietly proving `True` or a weakened statement, which the kernel happily accepts. Every LeanScribe success is gated by the anti-drift verifier (a **deterministic** spec-diff that confirms the proved statement still carries the claim's predicates, *plus* an LLM back-translation), so a LeanScribe ✓ means *"verified — and verified to be the theorem you actually asked for."* We show it directly: handed a kernel-valid proof of a drifted statement, the one-shot reports success while LeanScribe's gate **rejects it and re-specifies** (`scripts/verifier_drift_test.py`: rejects a `: True` proof, accepts the faithful one). That guarantee — not a few points of pass rate — is the product.
 
@@ -131,7 +131,7 @@ LeanScribe meaningfully demonstrates the course's key concepts, not as a checkli
 
 ## Reproducibility & integrity
 
-Pinned Lean toolchain (v4.30.0) + Mathlib via `lake exe cache get`; a stdlib-only **mock mode** so the whole control flow is testable with zero external services (`smoke_test`, 38/38); a real-oracle integration suite (`real_smoke_test`, 13/13); and offline agent-wiring tests (20/20). **No keys in the repo** — Gemini credentials come from a git-ignored `.env`; the README documents every variable without values. The project is public and runs from a one-command setup.
+Pinned Lean toolchain (v4.30.0) + Mathlib via `lake exe cache get`; a stdlib-only **mock mode** so the whole control flow is testable with zero external services (`smoke_test`, 48/48); a real-oracle integration suite (`real_smoke_test`, 13/13); and offline agent-wiring tests (20/20). **No keys in the repo** — Gemini credentials come from a git-ignored `.env`; the README documents every variable without values. The project is public and runs from a one-command setup.
 
 ---
 
