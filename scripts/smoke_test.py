@@ -165,6 +165,23 @@ _ml_weak = ("theorem chevalley (n : ℕ) (f : MvPolynomial (Fin n) ℤ) :\n"   #
 check("drift guard STILL catches a dropped hypothesis in a multi-line statement",
       deterministic_drift(_ml_spec, _ml_weak) is not None)
 
+# 15d) Main-theorem selection: a source that emits HELPER LEMMAS before the goal must be diffed
+#      against the MAIN theorem (matched by the spec's name), not the first helper. Seen live:
+#      `six_div` drifted on ['∣'] for three iterations because the first `lemma … : n ≤ n^3`
+#      lacks the spec's `∣`; only luck (the model inlining its helpers) let it converge.
+_helper_spec = "theorem foo (n : ℕ) : 6 ∣ n^3 - n"
+_helper_src = ("import Mathlib\n\n"
+               "lemma le_cube (n : ℕ) : n ≤ n^3 := by sorry\n\n"
+               "theorem foo (n : ℕ) : 6 ∣ n^3 - n := by sorry\n")
+check("drift guard diffs the MAIN theorem, not a preceding helper lemma (no false drift)",
+      deterministic_drift(_helper_spec, _helper_src) is None)
+# ...and still catches a genuinely vacuous main theorem even when a decoy helper carries the op.
+_helper_drift = ("import Mathlib\n\n"
+                 "lemma le_cube (n : ℕ) : 6 ∣ n^3 - n := by sorry\n\n"   # decoy carries `∣`
+                 "theorem foo (n : ℕ) : True := by trivial\n")
+check("drift guard still catches a vacuous main theorem despite a decoy helper carrying the op",
+      deterministic_drift(_helper_spec, _helper_drift) is not None)
+
 # 15c) Tactic-list parsing: a repair agent that answers with a whole Lean FILE (imports + theorem)
 #      must not have its scaffolding mined into candidate "tactics" (the `import Mathlib`-as-tactic
 #      bug that the rubber-stamping mock then reported as a false close).

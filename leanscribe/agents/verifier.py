@@ -35,37 +35,69 @@ def build(model: Optional[str] = None, tools=None):
 
 # --- deterministic spec-diff (the anti-drift guard that does NOT rely on the LLM) ----
 _STMT = re.compile(r"\b(?:theorem|lemma|example)\b", re.IGNORECASE)
+_DECL_NAME_CAP = re.compile(r"\b(?:theorem|lemma|example)\b\s+([A-Za-z_][\w.']*)", re.IGNORECASE)
+_LINE_COMMENT = re.compile(r"--[^\n]*")
+_BLOCK_COMMENT = re.compile(r"/-.*?-/", re.DOTALL)
 # Vacuous conclusions an agent might drift into to make the proof trivial.
 _VACUOUS = re.compile(r"^(True|0\s*=\s*0|0\s*≤\s*0|n\s*=\s*n|x\s*=\s*x)$", re.IGNORECASE)
 
 
-def _statement_line(source: str) -> str:
-    """The full declaration signature — keyword THROUGH conclusion — even when it wraps across
-    lines. A Putnam conclusion routinely sits on the line *after* the binders:
-
-        theorem foo (…hyps…) :
-            13 ∣ Fintype.card {…}          -- the real conclusion is here
-
-    We take from the `theorem`/`lemma`/`example` keyword up to the top-level `:=` that begins the
-    proof (paren/bracket aware), or to the end of the signature block for a bare spec with no proof.
-
-    The old pattern ended at `[^\\n]*` — the first physical newline — which truncated every
-    multi-line statement to `theorem foo … :` with an EMPTY conclusion. `deterministic_drift`
-    then read the entire real conclusion as 'dropped' and falsely flagged every wrapped statement
-    as drift, which is what made the loop reject faithful Putnam proofs and re-formalize forever."""
-    m = _STMT.search(source or "")
-    if not m:
-        return ""
-    s = source[m.start():]
+def _signature_at(source: str, start: int) -> str:
+    """The declaration signature beginning at `start` (a keyword position): from there up to the
+    top-level `:=` that begins its proof (paren/bracket aware, spanning line breaks — a Putnam
+    conclusion routinely sits on the line *after* the binders), or to the end of the signature
+    block for a bare spec with no proof. The old pattern ended at the first newline, truncating a
+    multi-line statement to an EMPTY conclusion — so drift read the whole conclusion as dropped."""
+    s = source[start:]
     depth = 0
     for i, ch in enumerate(s):
         if ch in "([{⟨":
             depth += 1
         elif ch in ")]}⟩":
             depth -= 1
-        elif depth == 0 and s.startswith(":=", i):   # the proof assignment ends the signature
+        elif depth == 0 and s.startswith(":=", i):
             return s[:i].strip()
-    return s.split("\n\n", 1)[0].strip()             # bare spec: stop at the signature block's end
+    return s.split("\n\n", 1)[0].strip()
+
+
+def _all_statements(source: str) -> list:
+    """Every top-level declaration signature in `source`, in order. Comments are stripped first so
+    a `theorem`/`lemma` word inside a docstring can't masquerade as a declaration."""
+    src = _BLOCK_COMMENT.sub(" ", _LINE_COMMENT.sub(" ", source or ""))
+    return [_signature_at(src, m.start()) for m in _STMT.finditer(src)]
+
+
+def _statement_line(source: str) -> str:
+    """The FIRST declaration signature (see `_main_statement` for why the first is not always the
+    one to diff)."""
+    stmts = _all_statements(source)
+    return stmts[0] if stmts else ""
+
+
+def _decl_name(statement: str) -> str:
+    m = _DECL_NAME_CAP.search(statement or "")
+    return m.group(1) if m else ""
+
+
+def _main_statement(spec: str, source: str) -> str:
+    """The declaration in `source` that corresponds to the SPEC — the main theorem — NOT merely the
+    first declaration. When the formalizer emits helper lemmas before the goal
+    (`lemma le_cube … : n ≤ n^3` then `theorem foo … : 6 ∣ …`), the first declaration is a helper
+    whose conclusion lacks the spec's operator, so a first-declaration diff falsely reports drift —
+    seen live: `six_div` drifted on ['∣'] for three iterations until the model happened to inline
+    its helpers. We select by declaration NAME (the formalizer reproduces the spec's name verbatim;
+    helpers have their own), which stays correct even against a drifted main — a weakened but
+    same-named theorem is still the one we check. Fallbacks: a single declaration is unambiguous;
+    otherwise the main theorem conventionally comes LAST, after the helper lemmas it uses."""
+    stmts = _all_statements(source)
+    if not stmts:
+        return ""
+    name = _decl_name(spec)
+    if name:
+        for st in stmts:
+            if _decl_name(st) == name:
+                return st
+    return stmts[0] if len(stmts) == 1 else stmts[-1]
 
 
 def _conclusion(statement: str) -> str:
@@ -129,7 +161,7 @@ def deterministic_drift(spec: str, source: str) -> Optional[str]:
     else None. Conservative by design — it fires only on high-confidence drift (a vacuous
     conclusion, or a salient predicate/operator from the spec missing from the proof), so it
     never rejects a faithful proof that merely reformats binders."""
-    proved = _statement_line(source)
+    proved = _main_statement(spec, source)
     if not proved:
         return "no theorem statement found in the compiled source"
     proved_concl = _conclusion(proved)
