@@ -115,7 +115,8 @@ class LeanScribe:
         emit = _make_emitter(on_event)
         emit("start", claim=claim, backend=type(self.backend).__name__,
              agents=self.settings.agents, budget={"max_iters": self.budget.max_iters,
-             "best_of_n": self.budget.best_of_n, "wall_clock_s": self.budget.wall_clock_s})
+             "best_of_n": self.budget.best_of_n, "wall_clock_s": self.budget.wall_clock_s,
+             "max_depth": self.budget.max_depth})
 
         plan = self.team.plan(claim)
         emit("plan", statement=plan.statement, sketch=plan.sketch, hints=list(plan.hints))
@@ -188,10 +189,12 @@ class LeanScribe:
         return Result(claim, "exhausted", source, self.budget.max_iters, diagnostics=diagnostics)
 
     def _repair_one(self, claim: str, source: str, target: Sorry,
-                    current: CompileResult, emit: Optional[Emitter] = None
-                    ) -> Tuple[str, CompileResult]:
-        """One decomposed goal: retrieve premises by GOAL STATE, propose K tactics, let
-        the oracle pick the patch that scores best."""
+                    current: CompileResult, emit: Optional[Emitter] = None,
+                    depth: int = 0) -> Tuple[str, CompileResult]:
+        """One decomposed goal: retrieve premises by GOAL STATE, propose K tactics, let the
+        oracle pick the patch that scores best. If no single tactic closes the goal and
+        recursion budget remains, fall back to a MULTI-STEP sub-proof and recurse the same
+        loop into the sub-holes it opens — recursive hole-filling."""
         emit = emit or (lambda *a, **k: None)
         query = target.goal_state or claim
         premises = search_premises(query, settings=self.settings)
@@ -213,7 +216,37 @@ class LeanScribe:
         emit("repair", target_goal=(target.goal_state or "")[:400],
              suggestion=suggestion.get("tactic_suggestion"), premises=_premise_dicts(premises),
              candidates=tried, chosen=chosen, score_before=list(_score(current)),
-             score_after=list(_score(best_res)), verified=best_res.verified, source=best_source)
+             score_after=list(_score(best_res)), verified=best_res.verified, source=best_source,
+             depth=depth)
+
+        # Recursive hole-filling. No single atomic tactic closed THIS hole (the open-hole count
+        # didn't drop) — the exact gap the Putnam run exposed, where a `have … := by sorry` that
+        # needs a multi-step sub-proof stalled at statement + sorry. Ask for a structured block,
+        # splice it in place of the hole, and recurse the loop into any sub-holes it opens.
+        # Depth-bounded; splice into the ORIGINAL `source` (where the hole is intact), and only
+        # keep the result if it strictly beats the atomic best — otherwise the clean localized
+        # `sorry` is the better graceful-failure artifact.
+        hole_closed = best_res.verified or len(best_res.sorries) < len(current.sorries)
+        if (not hole_closed) and depth < self.budget.max_depth:
+            block = self.team.subproof(target, premises, source)
+            if block and block.strip() not in ("sorry", "admit"):
+                spliced = repair_mod.apply(source, block)
+                sres = self.backend.compile(spliced)
+                emit("subproof", depth=depth, target_goal=(target.goal_state or "")[:400],
+                     block=block, score_before=list(_score(best_res)),
+                     score_after=list(_score(sres)), verified=sres.verified, source=spliced)
+                # Fill the sub-holes the block opened, left-to-right, one level deeper. Bounded by
+                # a guard and a strict-progress check so a stubborn sub-leaf can't spin.
+                guard, prev = 0, _score(sres)
+                while sres.sorries and not sres.verified and guard < self.budget.best_of_n * 4:
+                    spliced, sres = self._repair_one(
+                        claim, spliced, sres.sorries[0], sres, emit, depth + 1)
+                    guard += 1
+                    if _score(sres) >= prev:          # no forward progress -> stop recursing here
+                        break
+                    prev = _score(sres)
+                if _score(sres) < _score(best_res):
+                    best_source, best_res = spliced, sres
         return best_source, best_res
 
 

@@ -43,6 +43,11 @@ class Budget:
     max_iters: int = int(os.environ.get("LEANSCRIBE_MAX_ITERS", "8"))
     best_of_n: int = int(os.environ.get("LEANSCRIBE_BEST_OF_N", "3"))
     wall_clock_s: float = float(os.environ.get("LEANSCRIBE_WALL_CLOCK_S", "180"))
+    # Recursive hole-filling depth. When no single atomic tactic closes a `have … := by sorry`,
+    # the orchestrator generates a MULTI-STEP sub-proof for that goal and recurses into any
+    # sub-holes it introduces. 0 disables recursion (atomic-only); 2 allows a sub-proof of a
+    # sub-proof. Kept small — each level multiplies best-of-N compiles.
+    max_depth: int = int(os.environ.get("LEANSCRIBE_MAX_DEPTH", "2"))
 
 
 @dataclass(frozen=True)

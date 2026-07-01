@@ -73,11 +73,36 @@ def candidate_tactics(target: Sorry, premises: Optional[List] = None,
 
 
 def apply(source: str, tactic: str) -> str:
-    """Splice `tactic` in place of the first open hole (`sorry`/`admit`)."""
-    if _HOLE.search(source):
-        return _HOLE.sub(tactic, source, count=1)
-    # No explicit hole (e.g. `unsolved goals`): append the tactic to the proof block.
-    return source.rstrip() + f"\n  {tactic}\n"
+    """Splice `tactic` in place of the first open hole (`sorry`/`admit`).
+
+    `tactic` is usually a single closing tactic, but recursive hole-filling splices a
+    *multi-line* sub-proof block here. A single line keeps the original behaviour exactly;
+    a block re-indents its continuation lines to sit under the hole (the enclosing `by`),
+    so the spliced sub-proof is syntactically well-placed. Indentation the model still gets
+    wrong is caught by the compiler and discarded by best-of-N — never a correctness risk."""
+    m = _HOLE.search(source)
+    if m is None:
+        # No explicit hole (e.g. `unsolved goals`): append the tactic to the proof block.
+        indented = tactic.replace("\n", "\n  ")
+        return source.rstrip() + f"\n  {indented}\n"
+    if "\n" not in tactic:
+        # Single tactic: replace verbatim (slice avoids re.sub backreference interpretation).
+        return source[:m.start()] + tactic + source[m.end():]
+    line_start = source.rfind("\n", 0, m.start()) + 1
+    prefix = source[line_start:m.start()]                    # the hole line, up to the hole
+    base = prefix[: len(prefix) - len(prefix.lstrip())]      # its leading indentation
+    lines = tactic.split("\n")
+    if prefix.strip() == "":
+        # Hole on its own line (`  sorry`): first tactic stays inline where the hole was;
+        # continuation lines sit at the hole's own indentation.
+        block = lines[0] + "".join(
+            "\n" + (base + ln if ln.strip() else "") for ln in lines[1:])
+    else:
+        # Inline hole (`… := by sorry`): drop the whole block onto fresh lines, indented one
+        # level deeper than the enclosing statement so it reads as that `by`'s tactic block.
+        deep = base + "  "
+        block = "".join("\n" + (deep + ln if ln.strip() else "") for ln in lines)
+    return source[:m.start()] + block + source[m.end():]
 
 
 def stub(source: str, target: Sorry, premises=None, tactic_suggestion=None) -> str:

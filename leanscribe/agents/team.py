@@ -40,6 +40,7 @@ class AgentTeam(Protocol):
     def formalize(self, plan: Plan, premises: Optional[List] = None) -> str: ...
     def repair_candidates(self, target: Sorry, premises: Optional[List],
                           tactic_suggestion: Optional[str], source: str) -> List[str]: ...
+    def subproof(self, target: Sorry, premises: Optional[List], source: str) -> str: ...
     def verify(self, claim: str, statement: str, source: str) -> VerifierResult: ...
 
 
@@ -55,6 +56,12 @@ class StubTeam:
     def repair_candidates(self, target: Sorry, premises: Optional[List],
                           tactic_suggestion: Optional[str], source: str) -> List[str]:
         return repair_mod.candidate_tactics(target, premises, tactic_suggestion)
+
+    def subproof(self, target: Sorry, premises: Optional[List], source: str) -> str:
+        # Offline reference: no model, so no genuine multi-step sub-proof to synthesize.
+        # Empty => the orchestrator's recursion is a no-op here (the mock closes atomically),
+        # while the real LiveTeam supplies a true structured block. See LiveTeam.subproof.
+        return ""
 
     def verify(self, claim: str, statement: str, source: str) -> VerifierResult:
         return verifier_mod.stub(claim, statement, source)
@@ -335,6 +342,31 @@ class LiveTeam:
                 out.append(t)
         return out
 
+    def subproof(self, target: Sorry, premises: Optional[List], source: str) -> str:
+        """Recursive hole-filling: a MULTI-STEP tactic block for one stubborn goal.
+
+        Best-of-N splices a single atomic tactic per hole; a `have … := by sorry` that needs
+        several steps (`intro`/`obtain`/`have`/`calc` then a closer) can never close that way.
+        Here the model writes a short structured block for exactly this goal — `sorry` is allowed
+        for a still-harder sub-leaf, which the orchestrator then recurses into (bounded depth)."""
+        cards = skills.relevant_skills(target.goal_state or "", limit=2)
+        skill_block = ("\n\nRELEVANT TACTIC SKILLS (matched to this goal):\n"
+                       + "\n\n".join(cards.values())) if cards else ""
+        prompt = (f"CURRENT LEAN SOURCE:\n{source}\n\nSTUBBORN GOAL "
+                  f"(no single tactic closes it — write a multi-step proof):\n"
+                  f"{target.goal_state or '(none given)'}\n\nRETRIEVED PREMISES:\n"
+                  f"{_premise_block(premises)}{skill_block}\n\n"
+                  "Write a SHORT multi-step Lean 4 tactic block that proves THIS ONE goal. Use "
+                  "`intro`/`obtain`/`refine`/`have`/`calc` to break it down, then close each step. "
+                  "Output ONLY the tactic block that replaces `sorry` (no theorem header, no "
+                  "imports, no ``` fences). You MAY leave `sorry` for a genuinely hard sub-leaf.")
+        try:
+            raw = self._run_text(self._repair, prompt)
+            return _tactic_block(raw)
+        except Exception as exc:
+            _warn("subproof", exc)
+            return ""
+
     def verify(self, claim: str, statement: str, source: str) -> VerifierResult:
         prompt = (f"ORIGINAL NL CLAIM:\n{claim}\n\nPLANNER SPEC:\n{statement}\n\n"
                   f"FINAL COMPILED SOURCE:\n{source}\n\n"
@@ -400,6 +432,26 @@ def _parse_tactic_list(text: str) -> List[str]:
     # Last resort: line-per-tactic — but never mine a full Lean file's scaffolding
     # (import/open/theorem/…) into a bogus "tactic".
     return _clean_tactics(ln.strip(" -*\t") for ln in body.splitlines())[:6]
+
+
+def _tactic_block(text: str) -> str:
+    """Parse a multi-step sub-proof block out of the repair model's reply for `subproof`.
+
+    Unlike `_parse_tactic_list` (a JSON list of atomic tactics) this keeps a *contiguous block*
+    of tactic lines — indentation is re-applied at splice time by `repair.apply`. Strips fences,
+    a stray leading `by`, and any file scaffolding (import/open/theorem/…) the model prepends,
+    but KEEPS `sorry` leaves so the orchestrator can recurse into them."""
+    block = extract_lean(text)
+    lines: List[str] = []
+    for ln in block.splitlines():
+        s = ln.strip()
+        if not lines and (s == "by" or s == ""):   # drop a leading `by`/blank preamble
+            continue
+        if _NON_TACTIC.match(ln):                   # never carry import/theorem/fence scaffolding
+            continue
+        lines.append(ln.rstrip())
+    out = "\n".join(lines).strip()
+    return re.sub(r"^by\b\s*", "", out)             # `by tac…` -> `tac…` (we splice into an existing `by`)
 
 
 def _run_async(coro):
