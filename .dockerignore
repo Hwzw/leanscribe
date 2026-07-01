@@ -1,0 +1,25 @@
+# Keep the Docker build context tiny. The Lean build artifacts (.lake, ~8 GB) are REBUILT
+# inside the image via `lake exe cache get`; the venv/git/caches must never ship to the daemon.
+.git
+.venv
+venv
+lean/.lake
+lean/lake-packages
+lean/build
+**/__pycache__
+*.py[cod]
+*.egg-info
+build
+dist
+.pytest_cache
+
+# Secrets & scratch — never in an image.
+.env
+*.key
+eval_results
+*.png
+!docs/**/*.png
+
+# Docs/scratch not needed at runtime.
+*.md
+!README.md

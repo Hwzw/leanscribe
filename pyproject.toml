@@ -26,6 +26,8 @@ agents = ["google-adk>=2.3.0"]          # multi-agent orchestration on Gemini (A
 mcp = ["mcp>=1.28.0"]                     # FastMCP server runtime
 eval = ["matplotlib>=3.8"]              # the baseline-vs-LeanScribe bar chart
 ui = ["streamlit>=1.40"]                 # the live-trace UI (leanscribe-ui)
+# Vertex AI Agent Engine (Agent Runtime) deploy — see deploy/agent_engine_deploy.py.
+deploy = ["google-cloud-aiplatform[adk,agent-engines]>=1.95"]
 all = ["lean-interact>=0.11.4", "google-adk>=2.3.0", "mcp>=1.28.0", "matplotlib>=3.8",
        "streamlit>=1.40"]
 

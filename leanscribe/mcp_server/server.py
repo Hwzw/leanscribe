@@ -67,8 +67,26 @@ def check_statement(source: str) -> Dict[str, object]:
 
 
 def main() -> None:
-    """Entrypoint for `leanscribe-mcp`. Serves over stdio (the MCP default transport)."""
-    mcp.run(transport="stdio")
+    """Entrypoint for `leanscribe-mcp`.
+
+    Default transport is **stdio** — the MCP default, where a client spawns the server as a
+    subprocess (how the in-process ADK agents and Antigravity reach it). For a *deployed*,
+    network-reachable trust boundary (the containerized server behind Agent Runtime, see
+    deploy/), set `LEANSCRIBE_MCP_TRANSPORT=streamable-http` (or `sse`) and it binds
+    `LEANSCRIBE_MCP_HOST`:`LEANSCRIBE_MCP_PORT` (default 0.0.0.0:8080)."""
+    import os
+
+    transport = os.environ.get("LEANSCRIBE_MCP_TRANSPORT", "stdio").strip().lower()
+    if transport in ("http", "streamable_http", "streamable-http"):
+        transport = "streamable-http"
+    if transport in ("sse", "streamable-http"):
+        # Bind a routable host/port for the network transports (stdio ignores these).
+        try:
+            mcp.settings.host = os.environ.get("LEANSCRIBE_MCP_HOST", "0.0.0.0")
+            mcp.settings.port = int(os.environ.get("LEANSCRIBE_MCP_PORT", "8080"))
+        except Exception:
+            pass
+    mcp.run(transport=transport)
 
 
 if __name__ == "__main__":

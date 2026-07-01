@@ -9,8 +9,9 @@
 ## 1. Executive summary
 
 LeanScribe is a Lean 4 autoformalization agent: natural-language claim in → kernel-checked
-Lean proof out. **Phases 1–2 are complete and proven live; Phase 3 has landed** on the
-`phase-3` git branch (not yet merged to `main`).
+Lean proof out. **Phases 1–3 are complete and proven live; Phase 3 is merged to `main`.**
+**Phase 4** (branch `phase-4`) adds **recursive hole-filling** — the one substantive loop
+gap the Putnam run exposed — plus deploy/packaging.
 
 - **Phase 1 — Real oracle (done).** The Lean kernel is a live oracle behind the MCP
   `compile`/`run_tactic` tools; Mathlib loads **once** into a warm `LeanServer` REPL, so
@@ -20,10 +21,14 @@ Lean proof out. **Phases 1–2 are complete and proven live; Phase 3 has landed*
   Multiple live real-backend runs this session produced genuinely non-vacuous, kernel-verified
   proofs on `gemini-3.5-flash`. (The model matters: `gemini-2.5-pro` hallucinated Mathlib lemma
   names; `gemini-3.5-flash` is the default and reaches for real identifiers.)
-- **Phase 3 — landed (branch `phase-3`).** Efficiency defaults, a Putnam-style breadth bank, a
-  Streamlit live-trace UI, six accuracy levers, Loogle retrieval, and — most recently — the
-  **loop-convergence fixes** that let the loop actually iterate on multi-line / multi-declaration
-  proofs instead of thrashing.
+- **Phase 3 — landed (merged to `main`).** Efficiency defaults, a Putnam-style breadth bank, a
+  Streamlit live-trace UI, six accuracy levers, Loogle retrieval, and the **loop-convergence
+  fixes** that let the loop actually iterate on multi-line / multi-declaration proofs.
+- **Phase 4 — recursive hole-filling (branch `phase-4`).** When no single atomic tactic closes a
+  `have … := by sorry`, the orchestrator now generates a **multi-step sub-proof** and recurses the
+  plan→formalize→repair loop into the sub-holes it opens (depth-bounded by `Budget.max_depth`,
+  default 2). This directly targets the two Putnam misses (`sum_cubes`, `irrational √2+√3`) that
+  stalled at statement + `sorry` because a single tactic can't close a multi-step goal.
 
 **Latest real eval — full Putnam-style bank, real kernel + live `gemini-3.5-flash` + Loogle
 (2026-07-01): 7/9 verified · 0 drift · 2 exhausted.** The two misses returned a **faithful
@@ -34,8 +39,9 @@ than constructing deep proofs. Zero statement drift across all 9 is the integrit
 
 **Reliable signals:**
 
-- Mock smoke test: **38/38** ([scripts/smoke_test.py](scripts/smoke_test.py), stdlib only) — now
-  covers the loop-convergence fixes (multi-line drift, tactic-parse, main-theorem selection).
+- Mock smoke test: **48/48** ([scripts/smoke_test.py](scripts/smoke_test.py), stdlib only) — now
+  covers the loop-convergence fixes (multi-line drift, tactic-parse, main-theorem selection) and
+  recursive hole-filling (block splicing, two-level recursion, `max_depth` gating).
 - Agent-wiring offline test: **green** ([scripts/agents_offline_test.py](scripts/agents_offline_test.py))
   — live parsers, team dispatch, in-process tool binding, graceful fallback.
 - Real backend: exercised **extensively live** this session (full Putnam bank + demo Tier-A, all on
@@ -46,7 +52,20 @@ than constructing deep proofs. Zero statement drift across all 9 is the integrit
 
 ## 2. What's been done
 
-### Phase 3 — efficiency, breadth, UI, accuracy, convergence (most recent, branch `phase-3`)
+### Phase 4 — recursive hole-filling (newest, branch `phase-4`, commit `4d5f563`)
+
+- **Recursive hole-filling.** Best-of-N splices ONE atomic tactic per hole; a `have … := by sorry`
+  that needs several steps could never close that way. `_repair_one` now, on a hole no atomic tactic
+  closes, calls `team.subproof` for a short structured block (`intro`/`obtain`/`have`/`calc` + a
+  closer), splices it (`repair.apply` gained hole-aware multi-line indentation), and recurses the
+  loop into any sub-holes the block opens. Depth-bounded (`Budget.max_depth`, default 2; 0 =
+  atomic-only). The recursed result is kept **only if it strictly beats the atomic best** —
+  otherwise the clean localized `sorry` stays (the better graceful-failure artifact). `StubTeam`'s
+  offline `subproof` is a no-op (the mock closes atomically); `LiveTeam` prompts Gemini.
+- **Verified offline:** smoke test **48/48** — recursion closes an atomically-unclosable goal,
+  splices the block (no `sorry` left), goes two levels deep, and `max_depth=0` cleanly gates it off.
+
+### Phase 3 — efficiency, breadth, UI, accuracy, convergence (merged to `main`)
 
 - **Loop-convergence fixes (newest — commits `02ece52`, `0031aa5`).** Three harness bugs made the
   loop *thrash* — re-formalizing forever instead of accepting a faithful proof — on any multi-line or
@@ -104,8 +123,9 @@ than constructing deep proofs. Zero statement drift across all 9 is the integrit
 | `skills/` + 4 tactic cards | ✅ **Real** | Trigger-matched; wired into the repair prompt |
 | `eval/` harness + demo & Putnam banks | ✅ **Real numbers** | Real-kernel Putnam run: 7/9 verified, 0 drift |
 | Streamlit live-trace UI (`ui/`) | ✅ **Real** | `on_event` stream; mock or real backend |
-| Test suites | ✅ **Pass** | mock smoke 38/38; offline agent-wiring green; real REPL suite |
-| ADK graph (`build_root_agent`) | ✅ **Constructs** | Sequential+Loop over `MCPToolset`; not yet run via `adk web`/Runtime |
+| Recursive hole-filling (`_repair_one` depth recursion) | ✅ **Real, tested** | Multi-step sub-proof per stubborn hole; depth-bounded; offline-tested (48/48) |
+| Test suites | ✅ **Pass** | mock smoke 48/48; offline agent-wiring green; real REPL suite |
+| ADK graph (`build_root_agent`) | ✅ **Constructs** | Sequential+Loop over `MCPToolset`; deploy scaffolding added (see §4) |
 
 **Environment quirks:** the venv is **uv-managed** (no `pip`; use `uv pip install`). The repo **is
 now under git** on branch `phase-3`. 16 GB RAM → run **one** warm REPL at a time (two Mathlib envs
@@ -115,17 +135,18 @@ would thrash). Keys live in a git-ignored `.env`; `.gitignore` excludes `.lake`/
 
 ## 4. What's left
 
-1. **Recursive hole-filling** — the one substantive loop gap the Putnam run exposed: best-of-N
-   splices a *single* atomic tactic per `sorry`, so a `have … := by sorry` that needs a multi-step
-   sub-proof can't close (this is what left `sum_cubes` and `irrational_√2+√3` at statement + sorry).
-   Recurse the plan→formalize→repair loop on each unfilled sub-goal.
-2. **Formalizer-timeout tuning** — both exhausted claims died on the 120s `agent_call_timeout_s` on a
-   large prompt, not on math; raise/adapt the cap for big inputs (e.g. injected structured proofs).
-3. **Merge `phase-3` → `main`** — several Phase-3 commits are stacked, unmerged.
-4. **Deploy/package** — ADK graph on Agent Runtime, containerize the Lean MCP server, thin frontend
-   (Antigravity Browser Subagent footage).
-5. **Submission artifacts** — ≤2,500-word writeup ([WRITEUP.md](WRITEUP.md)), 5-min video, cover
-   image, public repo.
+1. **Formalizer-timeout tuning** — both exhausted Putnam claims died on the 120s
+   `agent_call_timeout_s` on a large prompt, not on math; raise/adapt the cap for big inputs (e.g.
+   injected structured proofs). *(Recursive hole-filling — formerly the top item — has landed; §2.)*
+2. **Cloud push of the deploy artifacts** — packaging is **done** on `phase-4`: `Dockerfile.mcp`
+   (the Lean trust boundary, network `streamable-http`), `Dockerfile.ui` (thin frontend),
+   `docker-compose.yml`, and `agent_engine_deploy.py` for Vertex AI Agent Engine — see
+   [deploy/](deploy/). The remaining step is the actual `docker build` + Cloud Run + running
+   `agent_engine_deploy.py`, which needs Docker + GCP credentials (**not build-tested here** — no
+   Docker in the dev environment).
+3. **Merge `phase-4` → `main`** — recursion + deploy scaffolding (Phase 3 is already merged).
+4. **Submission artifacts** — ≤2,500-word writeup ([WRITEUP.md](WRITEUP.md)), 5-min video (the
+   Antigravity Browser Subagent footage of the frontend), cover image, public repo.
 
 ---
 
@@ -135,8 +156,11 @@ would thrash). Keys live in a git-ignored `.env`; `.gitignore` excludes `.lake`/
   because they map to a library lemma, not because the system proves hard mathematics.
 - **Formalizer call timeout on large prompts** — the current 120s cap is the bottleneck on the two
   Putnam misses; it also gates the "give it a full structured proof" path.
-- **Recursive hole-filling gap** — until it's built, any proof requiring a genuine multi-step sub-lemma
-  will land at statement + `sorry` rather than closing.
+- **Recursive hole-filling is offline-tested, not yet re-measured live** — the mechanism is proven
+  in the mock harness (48/48), but its payoff on the two real Putnam misses (`sum_cubes`,
+  `irrational √2+√3`) depends on the LiveTeam `subproof` prompt returning a *compilable* block;
+  confirm on the warm real backend. It's also depth-bounded (`max_depth`, default 2), so a proof
+  needing deeper nesting still lands at `sorry`.
 - **First REPL warm is ~200s** and holds ~7.8 GB resident — pre-warm before any on-camera demo, and
   keep one warm process alive (a persistent-runner pattern) rather than re-warming per problem.
 
@@ -144,9 +168,11 @@ would thrash). Keys live in a git-ignored `.env`; `.gitignore` excludes `.lake`/
 
 ## 6. Next up
 
-**Highest-value engineering:** recursive hole-filling (structure-first — decompose each `have`-hole
-into its own plan→formalize→repair sub-run), which directly targets the hard-problem misses.
+**Highest-value engineering (landed this phase):** recursive hole-filling (structure-first —
+decompose each stubborn `have`-hole into its own plan→formalize→repair sub-run) — the lever that
+directly targets the hard-problem misses. Next: confirm its payoff on the two Putnam misses against
+the warm real backend.
 
-**Then:** raise the formalizer timeout for large prompts, regenerate the demo-bank baseline-vs-full
-chart on the real backend for the writeup, merge `phase-3` → `main`, and packaging/deploy
-(`adk web` / Agent Runtime + containerized MCP).
+**Then:** raise the formalizer timeout for large prompts, `docker build` the deploy images + push
+the Lean MCP container to Cloud Run and run `agent_engine_deploy.py`, regenerate the demo-bank
+baseline-vs-full chart on the real backend for the writeup, and merge `phase-4` → `main`.

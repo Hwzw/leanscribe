@@ -1,0 +1,35 @@
+# Local containerized LeanScribe: the Lean MCP trust boundary + the thin Streamlit frontend.
+#
+#   docker compose -f deploy/docker-compose.yml up --build
+#
+# Out of the box the UI runs the instant mock oracle (no cloud, no key). To prove for real,
+# give the UI a GEMINI_API_KEY and set LEANSCRIBE_AGENTS=live + LEANSCRIBE_AGENT_TOOLS=mcp so
+# its ADK agents call the lean-mcp service. The build context is the REPO ROOT (`..`).
+services:
+  lean-mcp:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mcp
+    image: leanscribe-lean-mcp:latest
+    ports:
+      - "8080:8080"          # streamable-http MCP endpoint
+    # The oracle needs headroom: Mathlib is ~8 GB resident once the REPL is warm.
+    mem_limit: 6g
+    restart: unless-stopped
+
+  ui:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.ui
+    image: leanscribe-ui:latest
+    ports:
+      - "8501:8501"
+    environment:
+      # Instant mock demo by default. For real proofs against the lean-mcp service, uncomment:
+      #   LEANSCRIBE_AGENTS: live
+      #   LEANSCRIBE_AGENT_TOOLS: mcp
+      #   GEMINI_API_KEY: ${GEMINI_API_KEY}   # passed from your shell env, never baked in
+      LEANSCRIBE_BACKEND: mock
+    depends_on:
+      - lean-mcp
+    restart: unless-stopped

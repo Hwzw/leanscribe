@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1
+#
+# The Lean MCP server — LeanScribe's TRUST BOUNDARY, containerized.
+#
+# This image carries the full Lean v4.30.0 toolchain + a built Mathlib, so it is large
+# (~8 GB) and slow to build ONCE; the warm REPL inside then elaborates model-written proofs
+# in tens of milliseconds. Everything the untrusted LLM produces is compiled in HERE — never
+# on the agent or the host. Defence in depth: non-root user + the in-process sandbox.py
+# (rlimits / SIGALRM / no-net) still applies per compile.
+#
+#   docker build -f deploy/Dockerfile.mcp -t leanscribe-lean-mcp .   # run from the repo root
+#   docker run --rm -p 8080:8080 --memory=6g leanscribe-lean-mcp     # streamable-http on :8080
+#
+FROM python:3.12-slim
+
+ENV ELAN_HOME=/opt/elan \
+    PATH=/opt/elan/bin:/usr/local/bin:$PATH \
+    DEBIAN_FRONTEND=noninteractive \
+    PIP_NO_CACHE_DIR=1
+
+# elan (the Lean toolchain manager) needs curl+git; Lean needs a C toolchain for native builds.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl git ca-certificates build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install elan. The Lean toolchain itself (leanprover/lean4:v4.30.0) is fetched on the first
+# `lake` invocation below, driven by ./lean/lean-toolchain — so the pin stays single-sourced.
+RUN curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+      | sh -s -- -y --default-toolchain none
+
+WORKDIR /app
+
+# --- Layer 1 (heavy, rarely changes): the Lean project + prebuilt Mathlib cache -------------
+# Copy ONLY the Lean project first so this ~8 GB layer is reused across app-code edits.
+COPY lean/ /app/lean/
+RUN cd lean && lake exe cache get && lake build
+
+# --- Layer 2 (light, changes often): the Python package -------------------------------------
+COPY pyproject.toml README.md /app/
+COPY leanscribe/ /app/leanscribe/
+RUN pip install -e '.[lean,mcp]'
+
+# Serve the four Lean tools over the network as the deployable trust boundary. (stdio remains
+# the default for local/subprocess use; the network transport is opt-in via this env.)
+ENV LEANSCRIBE_BACKEND=real \
+    LEANSCRIBE_LEAN_PROJECT=/app/lean \
+    LEANSCRIBE_MCP_TRANSPORT=streamable-http \
+    LEANSCRIBE_MCP_HOST=0.0.0.0 \
+    LEANSCRIBE_MCP_PORT=8080 \
+    LEANSCRIBE_WARM_TIMEOUT_S=600
+EXPOSE 8080
+
+# We execute LLM-written Lean in here — drop privileges.
+RUN useradd -m -u 10001 leanscribe && chown -R leanscribe:leanscribe /app
+USER leanscribe
+
+CMD ["leanscribe-mcp"]

@@ -59,7 +59,7 @@ English to compare with the original claim.
 | Antigravity | built in it; the Lean MCP server registers natively; Browser Subagent tests the frontend (video) |
 | Security | [`leanscribe/mcp_server/sandbox.py`](leanscribe/mcp_server/sandbox.py) — we execute LLM-written code, so we sandbox it |
 | Agent Skills / Agents CLI | [`leanscribe/skills/`](leanscribe/skills/) tactic cards (progressive disclosure); `agents-cli` scaffolds/evals/deploys |
-| Deployability | ADK → Agent Runtime + containerized Lean MCP (see *Deploy*) |
+| Deployability | ADK → Agent Runtime + containerized Lean MCP (see [deploy/](deploy/)) |
 
 ## Quickstart (mock mode — no Lean, no API key, no installs)
 
@@ -153,10 +153,13 @@ dataset — same `DemoClaim` shape, drop-in.
 ## Status
 
 The mock-mode core (oracle contract, repair loop, best-of-N, decomposition, verifier,
-skills, eval) is implemented and smoke-tested (**38/38**). The real warm-REPL backend and the
-ADK Gemini agents are **proven end-to-end** on the actual kernel: a full real-backend run of the
-Putnam-style bank (`gemini-3.5-flash` + Loogle) landed **7/9 kernel-verified, 0 statement drift**,
-the two misses returning a faithful statement + a localized `sorry`. Bring it up yourself by
-installing the extras and building `./lean` (sequence in
-[lean_autoformalization_agent.md §13](lean_autoformalization_agent.md)); working status and the
-loop-convergence fixes are tracked in [STATUS.md](STATUS.md).
+skills, eval, **recursive hole-filling**) is implemented and smoke-tested (**48/48**). The real
+warm-REPL backend and the ADK Gemini agents are **proven end-to-end** on the actual kernel: a full
+real-backend run of the Putnam-style bank (`gemini-3.5-flash` + Loogle) landed **7/9 kernel-verified,
+0 statement drift**, the two misses returning a faithful statement + a localized `sorry`. Those two
+misses are exactly what **recursive hole-filling** now targets: when no single tactic closes a
+`have … := by sorry`, the loop generates a multi-step sub-proof and recurses into the sub-holes it
+opens. Deploy artifacts (containerized Lean MCP trust boundary, thin frontend, Agent Engine deploy)
+live in [deploy/](deploy/). Bring it up yourself by installing the extras and building `./lean`
+(sequence in [lean_autoformalization_agent.md §13](lean_autoformalization_agent.md)); working status
+is tracked in [STATUS.md](STATUS.md).
