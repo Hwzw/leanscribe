@@ -7,6 +7,7 @@ error text, which is the whole point.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from typing import Dict, List
 
@@ -76,9 +77,7 @@ def _leansearch_search(query: str, limit: int, settings: Settings) -> List[Premi
     return out
 
 
-def search_premises(query: str, kind: str = "lemma", limit: int = 6,
-                    settings: Settings = SETTINGS) -> List[Premise]:
-    """Return ranked Mathlib premises for `query`. Degrades to mock on any network error."""
+def _search_uncached(query: str, kind: str, limit: int, settings: Settings) -> List[Premise]:
     try:
         if settings.search == "loogle":
             return _loogle_search(query, limit, settings)
@@ -89,3 +88,30 @@ def search_premises(query: str, kind: str = "lemma", limit: int = 6,
         print(f"[leanscribe] premise search '{settings.search}' failed ({exc!r}); mock.",
               file=sys.stderr)
     return _mock_search(query, limit)
+
+
+# Memoize retrieval: the initial query and each per-repair goal-state query recur within a run, so
+# caching makes repeats free — which is what keeps real (network) retrieval affordable. Keyed by
+# (backend, kind, query, limit); a network mode's transient failure caches the mock fallback for
+# that key, which is acceptable (it degrades, doesn't crash).
+_CACHE: "OrderedDict[tuple, List[Premise]]" = OrderedDict()
+_CACHE_MAX = 512
+_STATS = {"hits": 0, "misses": 0}
+
+
+def search_premises(query: str, kind: str = "lemma", limit: int = 6,
+                    settings: Settings = SETTINGS) -> List[Premise]:
+    """Return ranked Mathlib premises for `query`, memoized. Degrades to mock on any network error."""
+    key = (settings.search, kind, query, limit)
+    hit = _CACHE.get(key)
+    if hit is not None:
+        _CACHE.move_to_end(key)
+        _STATS["hits"] += 1
+        return hit
+    _STATS["misses"] += 1
+    result = _search_uncached(query, kind, limit, settings)
+    _CACHE[key] = result
+    _CACHE.move_to_end(key)
+    while len(_CACHE) > _CACHE_MAX:
+        _CACHE.popitem(last=False)
+    return result

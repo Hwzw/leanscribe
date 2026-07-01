@@ -25,6 +25,7 @@ from typing import List, Optional, Protocol
 from ..config import Settings
 from ..mcp_server.diagnostics import Sorry
 from ..mcp_server.premise_search import search_premises as _search_premises
+from .. import skills
 from . import formalizer as formalizer_mod
 from . import planner as planner_mod
 from . import repair as repair_mod
@@ -125,6 +126,22 @@ def _statement_of(source: str, fallback: str = "") -> str:
     return m.group(0).strip() if m else fallback
 
 
+_DECL_HEADER = re.compile(r"\b(theorem|lemma)\b(\s+)([A-Za-z_][\w.']*)")
+
+
+def _safe_theorem_name(source: str, safe: str = "leanscribe_goal") -> str:
+    """Rename the proved declaration to a fixed, namespace-safe id so a model that names its
+    theorem identically to the Mathlib lemma it then cites — `theorem irrational_sqrt_two : … :=
+    irrational_sqrt_two` — can't shadow that lemma into a compile failure. Only fires when the file
+    has EXACTLY ONE top-level theorem/lemma (so a helper-lemma reference is never broken). Fidelity
+    is unaffected: the verifier and orchestrator compare the CONCLUSION, never the name."""
+    headers = list(_DECL_HEADER.finditer(source or ""))
+    if len(headers) != 1 or headers[0].group(3) == safe:
+        return source
+    m = headers[0]
+    return source[:m.start()] + f"{m.group(1)}{m.group(2)}{safe}" + source[m.end():]
+
+
 def _premise_block(premises: Optional[List]) -> str:
     if not premises:
         return "(no premises retrieved)"
@@ -132,8 +149,12 @@ def _premise_block(premises: Optional[List]) -> str:
     for p in premises[:8]:
         name = getattr(p, "name", "") or ""
         sig = getattr(p, "signature", "") or ""
+        doc = (getattr(p, "doc", "") or "").strip().replace("\n", " ")
         if name:
-            lines.append(f"- {name} : {sig}".rstrip(" :"))
+            line = f"- {name} : {sig}".rstrip(" :")
+            if doc:                       # a one-line doc helps the model pick the right lemma
+                line += f"  — {doc[:120]}"
+            lines.append(line)
     return "\n".join(lines) or "(no premises retrieved)"
 
 
@@ -276,7 +297,7 @@ class LiveTeam:
             source = extract_lean(raw)
             if not _statement_of(source):
                 raise ValueError(f"formalizer produced no theorem: {raw[:200]!r}")
-            return _ensure_import(source)
+            return _safe_theorem_name(_ensure_import(source))
         except Exception as exc:
             _warn("formalizer", exc)
             return formalizer_mod.stub(plan, premises)
@@ -287,10 +308,16 @@ class LiveTeam:
         # model's suggestions (first) with the deterministic heuristic so a bad LLM reply
         # never *removes* a known-good tactic.
         heuristic = repair_mod.candidate_tactics(target, premises, tactic_suggestion)
+        # Progressive disclosure: inject ONLY the tactic-pattern skill cards whose triggers fire
+        # for this goal state (omega / divisibility / coprimality …), so the repair agent gets
+        # targeted, worked-example guidance without bloating every prompt.
+        cards = skills.relevant_skills(target.goal_state or "", limit=2)
+        skill_block = ("\n\nRELEVANT TACTIC SKILLS (matched to this goal):\n"
+                       + "\n\n".join(cards.values())) if cards else ""
         prompt = (f"CURRENT LEAN SOURCE:\n{source}\n\nOPEN GOAL STATE:\n"
                   f"{target.goal_state or '(none given)'}\n\nRETRIEVED PREMISES:\n"
                   f"{_premise_block(premises)}\n\nAUTOMATED SUGGESTION: "
-                  f"{tactic_suggestion or '(none)'}\n\n"
+                  f"{tactic_suggestion or '(none)'}{skill_block}\n\n"
                   "Propose closing tactics for THIS ONE goal as a JSON list of strings, "
                   'most-likely first, e.g. ["omega", "exact Nat.foo", "simp [bar]"]. '
                   "Output ONLY the JSON list.")

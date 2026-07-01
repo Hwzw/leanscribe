@@ -58,7 +58,8 @@ def candidate_tactics(target: Sorry, premises: Optional[List] = None,
         cands += ["omega", "norm_num"]
     if premises:                          # retrieved lemmas, verbatim
         cands += [f"exact {p.name}" for p in premises[:2] if getattr(p, "name", "")]
-    cands += ["simp", "decide", "exact?"]  # general fallbacks
+    # general fallbacks; `aesop` (Mathlib's strong hint-less closer) after cheap `simp`
+    cands += ["simp", "aesop", "decide", "exact?"]
 
     seen, out = set(), []                 # de-dup, preserve order
     for c in cands:

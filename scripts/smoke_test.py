@@ -121,6 +121,54 @@ _r3 = LeanScribe(backend=MockLeanBackend(),
 check("exit gate: a last-iteration 'verified' still faces the anti-drift verifier",
       (not _r3.verified) and _r3.status == "drift")
 
+# --- accuracy levers ---------------------------------------------------------------
+# 13) Goal-state on ERRORS: a tactic that leaves `unsolved goals` (an error, not a sorry) must
+#     now surface the ACTUAL goal so repair can condition on it, instead of the whole claim.
+from leanscribe.mcp_server.lean_backend import _from_lean_interact
+_resp = {"messages": [{"severity": "error", "pos": {"line": 3, "column": 2},
+                       "data": "unsolved goals\n⊢ 6 ∣ n ^ 3 - n"}], "sorries": [], "env": 0}
+_cr = _from_lean_interact(_resp, 0)
+check("error diagnostic now carries the parsed goal state",
+      bool(_cr.errors) and "6 ∣" in (_cr.errors[0].goal_state or ""))
+check("first_open_goals() yields a repair target from the unsolved-goals error",
+      len(_cr.first_open_goals()) == 1 and "6 ∣" in _cr.first_open_goals()[0].goal_state)
+
+# 14) Theorem-name de-collision: a proof that names its theorem like the lemma it cites gets a
+#     safe name (so it can't shadow the lemma), while the cited reference is left intact.
+from leanscribe.agents.team import _safe_theorem_name
+_fixed = _safe_theorem_name(
+    "import Mathlib\n\ntheorem irrational_sqrt_two : Irrational (Real.sqrt 2) := irrational_sqrt_two\n")
+check("de-collision renames the shadowing theorem to a safe id",
+      "theorem leanscribe_goal :" in _fixed and ":= irrational_sqrt_two" in _fixed)
+check("de-collision leaves a multi-declaration file untouched (never breaks a helper ref)",
+      _safe_theorem_name("theorem a : True := trivial\ntheorem b : True := a")
+      == "theorem a : True := trivial\ntheorem b : True := a")
+
+# 15) Hypothesis drift: a silently-dropped premise is caught; an equivalent reformulation is NOT
+#     (canonicalized order ops), so a faithful proof is never falsely rejected.
+check("drift guard flags a dropped hypothesis",
+      deterministic_drift("theorem t (hx : 0 < x) : P x", "theorem t : P x") is not None)
+check("drift guard does NOT flag an equivalent hypothesis reformulation (a≤b vs b≥a)",
+      deterministic_drift("theorem t (h : a ≤ b) : P", "theorem t (h : b ≥ a) : P") is None)
+
+# 16) aesop (strong hint-less closer) is available in both the probe set and the repair candidates.
+from leanscribe.mcp_server.lean_backend import _PROBE_TACTICS
+check("aesop is the last-resort probe tactic", "aesop" in _PROBE_TACTICS)
+check("candidate_tactics offers aesop as a general fallback",
+      "aesop" in repair_mod.candidate_tactics(Sorry(1, 0, "⊢ some opaque goal")))
+
+# 17) Premise quality: docstrings are rendered into the prompt block, and repeat queries hit cache.
+from leanscribe.agents.team import _premise_block
+from leanscribe.mcp_server.premise_search import Premise
+import leanscribe.mcp_server.premise_search as _ps
+check("premise block renders the retrieved docstring",
+      "coprimality is preserved" in _premise_block(
+          [Premise("Nat.Coprime.pow", "…", "Coprimality is preserved under powers.", 0.9)]).lower())
+_hits0 = _ps._STATS["hits"]
+search_premises("⊢ Nat.Coprime (m ^ k) n")
+search_premises("⊢ Nat.Coprime (m ^ k) n")
+check("premise search cache serves a repeated query", _ps._STATS["hits"] > _hits0)
+
 print("\n" + ("-" * 50))
 if _failures:
     print(f"{FAIL} {_failures} check(s) failed")

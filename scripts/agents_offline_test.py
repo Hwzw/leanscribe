@@ -120,6 +120,16 @@ from leanscribe.agents.orchestrator import LeanScribe
 res = LeanScribe(backend=MockLeanBackend(), team=stub_team).run("For every n, 2 divides n^2 + n.")
 check("LeanScribe(stub) completes and returns a Result", res is not None and hasattr(res, "status"))
 
+# --- 7) Agent Skills wired into the repair prompt (progressive disclosure) ----------
+print("\n skills wiring:")
+_cap = {}
+live_team._run_text = lambda agent, prompt: (_cap.__setitem__("p", prompt), '["omega"]')[1]
+live_team.repair_candidates(Sorry(1, 0, "⊢ n ≤ n + 1"), premises=None,
+                            tactic_suggestion="omega",
+                            source="theorem t (n : ℕ) : n ≤ n + 1 := by sorry")
+check("repair prompt injects the goal-matched skill card",
+      "RELEVANT TACTIC SKILLS" in _cap.get("p", "") and "omega" in _cap.get("p", ""))
+
 print("\n" + ("-" * 50))
 if _failures:
     print(f"{FAIL} {_failures} check(s) failed")

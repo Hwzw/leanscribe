@@ -97,6 +97,15 @@ check("sorry -> real goal_state (non-empty, not a mock string)",
       bool(goal) and "mock" not in goal.lower())
 print(f"      goal_state: {goal!r}")
 
+# 4b) Accuracy lever: a tactic that leaves the goal OPEN (an ERROR, not a sorry) now surfaces the
+#     goal state, so repair conditions on the ACTUAL goal instead of falling back to the claim.
+r_open = backend.compile("theorem ls_rt_open (n : ℕ) : n + 0 = n := by skip")
+open_targets = r_open.first_open_goals()
+check("unsolved-goals error surfaces a goal_state repair target (not just sorries)",
+      bool(open_targets) and bool(open_targets[0].goal_state) and "⊢" in open_targets[0].goal_state)
+if open_targets:
+    print(f"      unsolved-goal target: {open_targets[0].goal_state[:80]!r}")
+
 # 5) run_tactic drives a tactic-mode proofState and closes an omega goal.
 rt = backend.run_tactic("theorem ls_rt_tac (n : ℕ) : n ≤ n + 1 := by sorry",
                         {"line": 1, "col": 0})

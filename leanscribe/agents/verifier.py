@@ -69,6 +69,37 @@ def _salient(conclusion: str) -> set:
     return caps | ops
 
 
+# For the HYPOTHESIS diff: strip the leading `theorem <name>` (so a differing name isn't read as a
+# hypothesis) and canonicalize order operators (≥→≤, >→<) so an equivalent reformulation
+# (`a ≤ b` vs `b ≥ a`) is NOT flagged — only a genuinely dropped predicate/relation/membership is.
+_DECL_NAME = re.compile(r"^\s*\b(?:theorem|lemma|example)\b\s+[A-Za-z_][\w.']*", re.IGNORECASE)
+_ORDER_CANON = str.maketrans({"≥": "≤", ">": "<"})
+
+
+def _hypotheses(statement: str) -> str:
+    """The binder / hypothesis region: everything before the conclusion colon (paren-depth 0),
+    with the leading `theorem <name>` stripped. Salient symbols here are the HYPOTHESES; dropping
+    one (`0 < x`, `Nat.Coprime m n`) weakens the theorem as much as weakening the conclusion, yet
+    is invisible to a conclusion-only diff."""
+    s = statement.split(":=", 1)[0]
+    depth, last = 0, -1
+    for i, ch in enumerate(s):
+        if ch in "([{⟨":
+            depth += 1
+        elif ch in ")]}⟩":
+            depth -= 1
+        elif ch == ":" and depth == 0:
+            last = i
+    return _DECL_NAME.sub("", s[:last] if last >= 0 else "", count=1)
+
+
+def _salient_hyp(text: str) -> set:
+    t = text.translate(_ORDER_CANON)
+    caps = set(re.findall(r"\b[A-Z][A-Za-z0-9_.]*\b", t))
+    ops = set(re.findall(r"[∣∑∏√≡≤<≠∈∀∃¬↔→]", t))   # ≥,> already canonicalized to ≤,<
+    return caps | ops
+
+
 def deterministic_drift(spec: str, source: str) -> Optional[str]:
     """Return a human-readable reason if the proved statement is a weakening of the spec,
     else None. Conservative by design — it fires only on high-confidence drift (a vacuous
@@ -83,6 +114,12 @@ def deterministic_drift(spec: str, source: str) -> Optional[str]:
     missing = _salient(_conclusion(spec)) - _salient(proved_concl)
     if missing:
         return f"proved statement dropped spec symbol(s) {sorted(missing)} — statement weakened"
+    # Hypothesis drift: a silently-dropped premise (e.g. `0 < x`, a `Coprime`/`Prime` assumption)
+    # is a weakening the conclusion-only check can't see — the classic competition failure mode.
+    dropped_hyp = _salient_hyp(_hypotheses(spec)) - _salient_hyp(_hypotheses(proved))
+    if dropped_hyp:
+        return (f"proved statement dropped hypothesis symbol(s) {sorted(dropped_hyp)} "
+                "— a premise was weakened or removed")
     return None
 
 

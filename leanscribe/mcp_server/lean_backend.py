@@ -158,6 +158,24 @@ def _norm_severity(s) -> str:
     return "error" if "error" in s else "warning" if "warn" in s else "info"
 
 
+def _goal_from_message(data: str) -> Optional[str]:
+    """Recover the goal state Lean embeds in an ERROR body so repair can target the ACTUAL goal
+    instead of falling back to the whole claim. `unsolved goals` prints the local context + the
+    `⊢ …` goal; `type mismatch` / `application type mismatch` carry a `⊢` too. Keep the goal block
+    (everything after an `unsolved goals` label, else from the first `⊢`). None when there is no
+    `⊢`. This is what turns an error diagnostic into a usable `first_open_goals()` repair target —
+    without it, a tactic that leaves 'unsolved goals' (an error, not a sorry) gives repair nothing
+    to condition on, and the loop falls back to re-attacking the whole claim blind."""
+    text = (data or "").strip()
+    if "⊢" not in text:
+        return None
+    if text.lower().startswith("unsolved goals"):
+        block = text.split("\n", 1)[1].strip() if "\n" in text else text
+        return block[:4000] or None
+    idx = text.find("⊢")
+    return text[idx:].strip()[:4000] or None
+
+
 def _from_lean_interact(resp, elapsed_ms: int) -> CompileResult:
     """Adapt a lean-interact response to our CompileResult.
 
@@ -176,8 +194,11 @@ def _from_lean_interact(resp, elapsed_ms: int) -> CompileResult:
     diags = []
     for m in raw.get("messages") or []:
         line, col = _li_pos(m.get("start_pos") or m.get("pos"))
+        data = str(m.get("data", "")).strip()
+        # Attach the goal state Lean prints inside an error body (e.g. `unsolved goals`), so
+        # `first_open_goals()` can hand repair the REAL goal — not the whole claim — to work on.
         diags.append(Diagnostic(_norm_severity(m.get("severity", "error")),
-                                line, col, str(m.get("data", "")).strip()))
+                                line, col, data, goal_state=_goal_from_message(data)))
     sorries = []
     for s in raw.get("sorries") or []:
         line, col = _li_pos(s.get("start_pos") or s.get("pos"))
@@ -197,7 +218,10 @@ _LEAD_MARKER = re.compile(r"^\[[^\]]*\]\s*")
 # competition algebra/linear-arithmetic goals while still failing fast on a goal they don't fit.
 # The hint-bearing heavy closers a Putnam goal needs (`nlinarith [sq_nonneg ..]`, `positivity`,
 # `gcongr`, `polyrith`) are proposed by the LLM repair agent / candidate_tactics, not probed blind.
-_PROBE_TACTICS = ("omega", "decide", "norm_num", "ring", "linarith", "simp", "exact?", "apply?")
+# `aesop` is Mathlib's strongest hint-less general closer — it goes LAST (tried only after every
+# cheaper tactic fails, bounded by the per-probe timeout) so it costs nothing on easy goals.
+_PROBE_TACTICS = ("omega", "decide", "norm_num", "ring", "linarith", "simp", "exact?", "apply?",
+                  "aesop")
 
 
 def _split_leading_imports(src: str) -> tuple:
