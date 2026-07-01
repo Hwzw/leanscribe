@@ -34,14 +34,38 @@ def build(model: Optional[str] = None, tools=None):
 
 
 # --- deterministic spec-diff (the anti-drift guard that does NOT rely on the LLM) ----
-_STMT = re.compile(r"\b(?:theorem|lemma|example)\b[^\n]*", re.IGNORECASE)
+_STMT = re.compile(r"\b(?:theorem|lemma|example)\b", re.IGNORECASE)
 # Vacuous conclusions an agent might drift into to make the proof trivial.
 _VACUOUS = re.compile(r"^(True|0\s*=\s*0|0\s*≤\s*0|n\s*=\s*n|x\s*=\s*x)$", re.IGNORECASE)
 
 
 def _statement_line(source: str) -> str:
+    """The full declaration signature — keyword THROUGH conclusion — even when it wraps across
+    lines. A Putnam conclusion routinely sits on the line *after* the binders:
+
+        theorem foo (…hyps…) :
+            13 ∣ Fintype.card {…}          -- the real conclusion is here
+
+    We take from the `theorem`/`lemma`/`example` keyword up to the top-level `:=` that begins the
+    proof (paren/bracket aware), or to the end of the signature block for a bare spec with no proof.
+
+    The old pattern ended at `[^\\n]*` — the first physical newline — which truncated every
+    multi-line statement to `theorem foo … :` with an EMPTY conclusion. `deterministic_drift`
+    then read the entire real conclusion as 'dropped' and falsely flagged every wrapped statement
+    as drift, which is what made the loop reject faithful Putnam proofs and re-formalize forever."""
     m = _STMT.search(source or "")
-    return m.group(0).strip() if m else ""
+    if not m:
+        return ""
+    s = source[m.start():]
+    depth = 0
+    for i, ch in enumerate(s):
+        if ch in "([{⟨":
+            depth += 1
+        elif ch in ")]}⟩":
+            depth -= 1
+        elif depth == 0 and s.startswith(":=", i):   # the proof assignment ends the signature
+            return s[:i].strip()
+    return s.split("\n\n", 1)[0].strip()             # bare spec: stop at the signature block's end
 
 
 def _conclusion(statement: str) -> str:

@@ -151,6 +151,32 @@ check("drift guard flags a dropped hypothesis",
 check("drift guard does NOT flag an equivalent hypothesis reformulation (a≤b vs b≥a)",
       deterministic_drift("theorem t (h : a ≤ b) : P", "theorem t (h : b ≥ a) : P") is None)
 
+# 15b) MULTI-LINE statement drift (regression): a Putnam theorem wraps its conclusion onto the
+#      line AFTER the binders. The statement extractor must span that break — otherwise the
+#      conclusion reads as EMPTY and a *faithful* proof is falsely flagged as dropping every
+#      symbol, which is exactly what made the loop re-formalize forever instead of accepting it.
+_ml_spec = ("theorem chevalley (n : ℕ) (f : MvPolynomial (Fin n) ℤ) (hdeg : f.totalDegree < n) :\n"
+            "    13 ∣ Fintype.card {x : Fin n → ZMod 13 // eval x f = 0}")
+_ml_faithful = _ml_spec + " := by\n  sorry\n"
+check("drift guard handles a multi-line statement — no false drift on a faithful copy",
+      deterministic_drift(_ml_spec, _ml_faithful) is None)
+_ml_weak = ("theorem chevalley (n : ℕ) (f : MvPolynomial (Fin n) ℤ) :\n"   # dropped `hdeg`
+            "    13 ∣ Fintype.card {x : Fin n → ZMod 13 // eval x f = 0} := by\n  sorry\n")
+check("drift guard STILL catches a dropped hypothesis in a multi-line statement",
+      deterministic_drift(_ml_spec, _ml_weak) is not None)
+
+# 15c) Tactic-list parsing: a repair agent that answers with a whole Lean FILE (imports + theorem)
+#      must not have its scaffolding mined into candidate "tactics" (the `import Mathlib`-as-tactic
+#      bug that the rubber-stamping mock then reported as a false close).
+from leanscribe.agents.team import _parse_tactic_list
+_file_reply = "import Mathlib\n\ntheorem leanscribe_goal : True := by\n  trivial\n"
+_parsed = _parse_tactic_list(_file_reply)
+check("tactic parse drops Lean scaffolding (no `import`/`theorem` as a tactic)",
+      not any(t.startswith("import") or t.startswith("theorem") for t in _parsed))
+check("tactic parse still keeps a genuine JSON tactic list intact",
+      _parse_tactic_list('["omega", "exact Nat.foo", "simp [bar]"]') ==
+      ["omega", "exact Nat.foo", "simp [bar]"])
+
 # 16) aesop (strong hint-less closer) is available in both the probe set and the repair candidates.
 from leanscribe.mcp_server.lean_backend import _PROBE_TACTICS
 check("aesop is the last-resort probe tactic", "aesop" in _PROBE_TACTICS)

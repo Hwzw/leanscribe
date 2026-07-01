@@ -363,12 +363,30 @@ class LiveTeam:
             return verifier_mod.stub(claim, statement, source)
 
 
+# A reply line that is Lean FILE scaffolding, not a tactic. When the repair agent answers with a
+# whole source file instead of a JSON list, the line-per-tactic last resort must NOT mine these
+# into candidates — a stray `import Mathlib` header once became a "tactic" and, spliced in place of
+# the sorry against the rubber-stamping mock backend, was reported as a (false) close.
+_NON_TACTIC = re.compile(
+    r"^\s*(import|open|namespace|section|end|variable|universe|set_option|"
+    r"theorem|lemma|example|def|abbrev|instance|structure|class|inductive|#|/-|--|```)\b")
+
+
+def _clean_tactics(items) -> List[str]:
+    out = []
+    for x in items:
+        s = str(x).strip().strip("`").strip()
+        if s and not _NON_TACTIC.match(s):
+            out.append(s)
+    return out
+
+
 def _parse_tactic_list(text: str) -> List[str]:
     body = strip_fences(text)
     try:
         arr = json.loads(body)
         if isinstance(arr, list):
-            return [str(x).strip() for x in arr if str(x).strip()]
+            return _clean_tactics(arr)
     except Exception:
         pass
     m = re.search(r"\[.*\]", body, re.DOTALL)
@@ -376,11 +394,12 @@ def _parse_tactic_list(text: str) -> List[str]:
         try:
             arr = json.loads(m.group(0))
             if isinstance(arr, list):
-                return [str(x).strip() for x in arr if str(x).strip()]
+                return _clean_tactics(arr)
         except Exception:
             pass
-    # Last resort: line-per-tactic.
-    return [ln.strip(" -*\t") for ln in body.splitlines() if ln.strip()][:6]
+    # Last resort: line-per-tactic — but never mine a full Lean file's scaffolding
+    # (import/open/theorem/…) into a bogus "tactic".
+    return _clean_tactics(ln.strip(" -*\t") for ln in body.splitlines())[:6]
 
 
 def _run_async(coro):
