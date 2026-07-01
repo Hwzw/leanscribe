@@ -153,7 +153,10 @@ dataset — same `DemoClaim` shape, drop-in.
 ## Status
 
 The mock-mode core (oracle contract, repair loop, best-of-N, decomposition, verifier,
-skills, eval) is implemented and smoke-tested. The real warm-REPL backend and the ADK
-Gemini agents are wired and isolated behind clean interfaces; bring them online by
-installing the extras and building `./lean`. See the build sequence in
-[lean_autoformalization_agent.md §13](lean_autoformalization_agent.md).
+skills, eval) is implemented and smoke-tested (**38/38**). The real warm-REPL backend and the
+ADK Gemini agents are **proven end-to-end** on the actual kernel: a full real-backend run of the
+Putnam-style bank (`gemini-3.5-flash` + Loogle) landed **7/9 kernel-verified, 0 statement drift**,
+the two misses returning a faithful statement + a localized `sorry`. Bring it up yourself by
+installing the extras and building `./lean` (sequence in
+[lean_autoformalization_agent.md §13](lean_autoformalization_agent.md)); working status and the
+loop-convergence fixes are tracked in [STATUS.md](STATUS.md).

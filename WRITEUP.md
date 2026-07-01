@@ -108,6 +108,8 @@ Two messages. First, the loop earns its keep: a *true* one-shot clears ~45% of t
 
 **Trust.** The one-shot baseline has **no verifier**, so a one-shot "success" can be a kernel-valid proof of the *wrong* theorem — the model quietly proving `True` or a weakened statement, which the kernel happily accepts. Every LeanScribe success is gated by the anti-drift verifier (a **deterministic** spec-diff that confirms the proved statement still carries the claim's predicates, *plus* an LLM back-translation), so a LeanScribe ✓ means *"verified — and verified to be the theorem you actually asked for."* We show it directly: handed a kernel-valid proof of a drifted statement, the one-shot reports success while LeanScribe's gate **rejects it and re-specifies** (`scripts/verifier_drift_test.py`: rejects a `: True` proof, accepts the faithful one). That guarantee — not a few points of pass rate — is the product.
 
+A broader real-kernel run reinforces it. On a 9-claim **Putnam-style** bank (`gemini-3.5-flash`, real kernel, Loogle retrieval) the loop landed **7/9 verified with 0 statement drift** — and the two it couldn't finish returned a *faithful statement with a localized `sorry`*, never a confident wrong proof. On the hard ones, the graceful-failure path **is** the result: an honest "here is the theorem, I could not close it" beats a plausible lie every time.
+
 The bank is tiered: **Tier A** famous and legible (√2 irrational, infinitude of primes, 6 ∣ n³−n, Σk = n(n+1)/2), **Tier B** the success-rate set, **Tier C** honest near-misses (Bertrand, Dirichlet) — kept in deliberately, so the number is credible rather than a suspicious 100%. The harness is the Agents-CLI evaluation concept and re-runs with one command: `LEANSCRIBE_BACKEND=real LEANSCRIBE_AGENTS=live LEANSCRIBE_AGENT_TOOLS=none python -m leanscribe.eval.run_eval`. (The agents run as focused generators — the **orchestrator owns every tool call**, compile/search/run_tactic/best-of-N, so model output always flows through one controlled oracle path.)
 
 ## Scope — a finished narrow agent beats an ambitious broken one
@@ -129,7 +131,7 @@ LeanScribe meaningfully demonstrates the course's key concepts, not as a checkli
 
 ## Reproducibility & integrity
 
-Pinned Lean toolchain (v4.30.0) + Mathlib via `lake exe cache get`; a stdlib-only **mock mode** so the whole control flow is testable with zero external services (`smoke_test`, 12/12); a real-oracle integration suite (`real_smoke_test`, 13/13); and offline agent-wiring tests (20/20). **No keys in the repo** — Gemini credentials come from a git-ignored `.env`; the README documents every variable without values. The project is public and runs from a one-command setup.
+Pinned Lean toolchain (v4.30.0) + Mathlib via `lake exe cache get`; a stdlib-only **mock mode** so the whole control flow is testable with zero external services (`smoke_test`, 38/38); a real-oracle integration suite (`real_smoke_test`, 13/13); and offline agent-wiring tests (20/20). **No keys in the repo** — Gemini credentials come from a git-ignored `.env`; the README documents every variable without values. The project is public and runs from a one-command setup.
 
 ---
 
