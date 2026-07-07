@@ -103,6 +103,11 @@ class Settings:
     # because the orchestrator only checks wall-clock BETWEEN iterations, hangs the whole run.
     agent_call_timeout_s: float = float(os.environ.get("LEANSCRIBE_AGENT_CALL_TIMEOUT_S", "120"))
 
+    # Tighter ceiling for the REPAIR/SUBPROOF calls specifically: they fire many times per run
+    # and race the 180s wall clock, and the loop has a deterministic fallback (the heuristic
+    # candidates) when one times out — so a stalled call should cost ~45s, not 2 minutes.
+    repair_call_timeout_s: float = float(os.environ.get("LEANSCRIBE_REPAIR_CALL_TIMEOUT_S", "45"))
+
 
 def has_gemini_key() -> bool:
     """True iff a credential the google-genai client can use is present.

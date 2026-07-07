@@ -38,9 +38,13 @@ from .verifier import VerifierResult
 class AgentTeam(Protocol):
     def plan(self, claim: str) -> Plan: ...
     def formalize(self, plan: Plan, premises: Optional[List] = None) -> str: ...
+    def quick_candidates(self, target: Sorry, premises: Optional[List],
+                         tactic_suggestion: Optional[str]) -> List[str]: ...
     def repair_candidates(self, target: Sorry, premises: Optional[List],
-                          tactic_suggestion: Optional[str], source: str) -> List[str]: ...
-    def subproof(self, target: Sorry, premises: Optional[List], source: str) -> str: ...
+                          tactic_suggestion: Optional[str], source: str,
+                          failed: Optional[List[str]] = None) -> List[str]: ...
+    def subproof(self, target: Sorry, premises: Optional[List], source: str,
+                 failed: Optional[List[str]] = None) -> str: ...
     def verify(self, claim: str, statement: str, source: str) -> VerifierResult: ...
 
 
@@ -53,11 +57,22 @@ class StubTeam:
     def formalize(self, plan: Plan, premises: Optional[List] = None) -> str:
         return formalizer_mod.stub(plan, premises)
 
-    def repair_candidates(self, target: Sorry, premises: Optional[List],
-                          tactic_suggestion: Optional[str], source: str) -> List[str]:
+    def quick_candidates(self, target: Sorry, premises: Optional[List],
+                         tactic_suggestion: Optional[str]) -> List[str]:
+        # Phase-1 candidates: free, deterministic, no model call. The orchestrator compiles
+        # these BEFORE asking the (Live) team for LLM candidates, so goals that automation
+        # closes never pay a Gemini round-trip.
         return repair_mod.candidate_tactics(target, premises, tactic_suggestion)
 
-    def subproof(self, target: Sorry, premises: Optional[List], source: str) -> str:
+    def repair_candidates(self, target: Sorry, premises: Optional[List],
+                          tactic_suggestion: Optional[str], source: str,
+                          failed: Optional[List[str]] = None) -> List[str]:
+        skip = set(failed or [])
+        return [t for t in repair_mod.candidate_tactics(target, premises, tactic_suggestion)
+                if t not in skip]
+
+    def subproof(self, target: Sorry, premises: Optional[List], source: str,
+                 failed: Optional[List[str]] = None) -> str:
         # Offline reference: no model, so no genuine multi-step sub-proof to synthesize.
         # Empty => the orchestrator's recursion is a no-op here (the mock closes atomically),
         # while the real LiveTeam supplies a true structured block. See LiveTeam.subproof.
@@ -239,7 +254,7 @@ class LiveTeam:
         self._verifier = verifier_mod.build(model=settings.model_strong, tools=[])
 
     # -- ADK Runner: one prompt -> the agent's final text --------------------------
-    def _run_text(self, agent, prompt: str) -> str:
+    def _run_text(self, agent, prompt: str, timeout_s: Optional[float] = None) -> str:
         import asyncio
 
         from google.adk.runners import InMemoryRunner  # type: ignore
@@ -267,8 +282,12 @@ class LiveTeam:
 
         # Hard deadline: a stalled model request (or a runaway tool-call loop) is cancelled
         # rather than hanging the whole run. Callers turn the TimeoutError into a stub fallback.
+        # Repair/subproof pass the tighter `repair_call_timeout_s` — they fire many times per
+        # run against the wall clock and always have a deterministic fallback.
+        deadline = timeout_s or self.settings.agent_call_timeout_s
+
         async def _bounded() -> str:
-            return await asyncio.wait_for(_go(), timeout=self.settings.agent_call_timeout_s)
+            return await asyncio.wait_for(_go(), timeout=deadline)
 
         return _run_async(_bounded())
 
@@ -284,7 +303,12 @@ class LiveTeam:
                 raise ValueError(f"planner returned no usable JSON: {raw[:200]!r}")
             skeleton = _ensure_import(obj.get("skeleton") or obj.get("statement"))
             hints = obj.get("hints") or planner_mod._keyword_hints(claim)
-            return Plan(statement=str(obj["statement"]).strip(),
+            statement = str(obj["statement"]).strip()
+            if not _THEOREM.search(statement):
+                # The model put imports/prose in "statement": recover the actual theorem
+                # signature from the skeleton so the spec-diff and premise query stay sane.
+                statement = _statement_of(skeleton, statement)
+            return Plan(statement=statement,
                         sketch=str(obj.get("sketch", "")).strip(),
                         skeleton=skeleton,
                         hints=list(hints) if isinstance(hints, list) else [str(hints)])
@@ -297,8 +321,9 @@ class LiveTeam:
                   f"{plan.statement}\n\nINFORMAL SKETCH:\n{plan.sketch}\n\n"
                   f"HAVE-SKELETON:\n{plan.skeleton}\n\nRETRIEVED MATHLIB PREMISES:\n"
                   f"{_premise_block(premises)}\n\n"
-                  "Emit ONLY the full Lean 4 source (imports + the exact statement + a first "
-                  "proof attempt; `sorry` is allowed for hard leaves).")
+                  "Emit ONLY the full Lean 4 source (imports + the exact statement + a REAL "
+                  "proof attempt — no bare `:= by sorry`; at most a localized "
+                  "`have … := by sorry` for a sub-step that genuinely resists).")
         try:
             raw = self._run_text(self._formalizer, prompt)
             source = extract_lean(raw)
@@ -309,40 +334,68 @@ class LiveTeam:
             _warn("formalizer", exc)
             return formalizer_mod.stub(plan, premises)
 
+    def quick_candidates(self, target: Sorry, premises: Optional[List],
+                         tactic_suggestion: Optional[str]) -> List[str]:
+        # Phase 1 is deterministic even on the live team: the orchestrator compiles these free
+        # heuristics first and only pays a Gemini call when they leave the hole open.
+        return repair_mod.candidate_tactics(target, premises, tactic_suggestion)
+
     def repair_candidates(self, target: Sorry, premises: Optional[List],
-                          tactic_suggestion: Optional[str], source: str) -> List[str]:
+                          tactic_suggestion: Optional[str], source: str,
+                          failed: Optional[List[str]] = None) -> List[str]:
         # The orchestrator's best-of-N is the selector; the LLM only proposes. We union the
         # model's suggestions (first) with the deterministic heuristic so a bad LLM reply
         # never *removes* a known-good tactic.
-        heuristic = repair_mod.candidate_tactics(target, premises, tactic_suggestion)
+        skip = set(failed or [])
+        heuristic = [t for t in repair_mod.candidate_tactics(target, premises, tactic_suggestion)
+                     if t not in skip]
         # Progressive disclosure: inject ONLY the tactic-pattern skill cards whose triggers fire
         # for this goal state (omega / divisibility / coprimality …), so the repair agent gets
         # targeted, worked-example guidance without bloating every prompt.
         cards = skills.relevant_skills(target.goal_state or "", limit=2)
         skill_block = ("\n\nRELEVANT TACTIC SKILLS (matched to this goal):\n"
                        + "\n\n".join(cards.values())) if cards else ""
+        # Failure memory: what best-of-N already compiled and rejected for THIS goal, so the
+        # model searches new tactic families instead of re-proposing `omega` every iteration.
+        failed_block = ("\n\nPREVIOUSLY TRIED ON THIS GOAL (each one compiled and FAILED — do "
+                        "not repropose these or trivial variants):\n"
+                        + "\n".join(f"- {t}" for t in (failed or [])[:12])) if failed else ""
         prompt = (f"CURRENT LEAN SOURCE:\n{source}\n\nOPEN GOAL STATE:\n"
                   f"{target.goal_state or '(none given)'}\n\nRETRIEVED PREMISES:\n"
                   f"{_premise_block(premises)}\n\nAUTOMATED SUGGESTION: "
-                  f"{tactic_suggestion or '(none)'}{skill_block}\n\n"
-                  "Propose closing tactics for THIS ONE goal as a JSON list of strings, "
-                  'most-likely first, e.g. ["omega", "exact Nat.foo", "simp [bar]"]. '
-                  "Output ONLY the JSON list.")
+                  f"{tactic_suggestion or '(none)'}{skill_block}{failed_block}\n\n"
+                  "Propose EXACTLY 3 closing tactics for THIS ONE goal as a JSON list of "
+                  "strings, most-likely first, each from a DIFFERENT tactic family. Hintless "
+                  "closers (omega/decide/simp/aesop/norm_num, bare nlinarith/linarith) were "
+                  "already tried automatically — supply HINTED variants and lemma applications, "
+                  'e.g. ["nlinarith [sq_nonneg (a-b), mul_pos ha hb]", '
+                  '"exact Nat.dvd_sub\' h1 h2", "simp [Finset.sum_range_succ]"]. '
+                  "Your reply is machine-parsed: output ONLY the JSON list — no prose, no "
+                  "fences, never a full file.")
         llm: List[str] = []
         try:
-            raw = self._run_text(self._repair, prompt)
-            llm = _parse_tactic_list(raw)
+            raw = self._run_text(self._repair, prompt,
+                                 timeout_s=self.settings.repair_call_timeout_s)
+            lean = extract_lean(raw)
+            if _THEOREM.search(lean) and ":=" in lean:
+                # The model answered with a WHOLE patched file (despite the JSON-list ask).
+                # Its individual lines are file scaffolding, not tactics — offer the file
+                # itself as one best-of-N candidate and let the oracle score it.
+                llm = [repair_mod.FULL_SOURCE + _ensure_import(lean)]
+            else:
+                llm = _parse_tactic_list(raw)
         except Exception as exc:
             _warn("repair", exc)
         out, seen = [], set()
         for t in llm + heuristic:
             t = t.strip()
-            if t and t not in seen:
+            if t and t not in seen and t not in skip:
                 seen.add(t)
                 out.append(t)
         return out
 
-    def subproof(self, target: Sorry, premises: Optional[List], source: str) -> str:
+    def subproof(self, target: Sorry, premises: Optional[List], source: str,
+                 failed: Optional[List[str]] = None) -> str:
         """Recursive hole-filling: a MULTI-STEP tactic block for one stubborn goal.
 
         Best-of-N splices a single atomic tactic per hole; a `have … := by sorry` that needs
@@ -352,16 +405,24 @@ class LiveTeam:
         cards = skills.relevant_skills(target.goal_state or "", limit=2)
         skill_block = ("\n\nRELEVANT TACTIC SKILLS (matched to this goal):\n"
                        + "\n\n".join(cards.values())) if cards else ""
+        failed_block = ("\n\nPREVIOUSLY REJECTED SUB-PROOFS FOR THIS GOAL (each one compiled "
+                        "and FAILED — renaming hypotheses does not help; take a genuinely "
+                        "different approach):\n"
+                        + "\n---\n".join((failed or [])[-3:])) if failed else ""
         prompt = (f"CURRENT LEAN SOURCE:\n{source}\n\nSTUBBORN GOAL "
                   f"(no single tactic closes it — write a multi-step proof):\n"
                   f"{target.goal_state or '(none given)'}\n\nRETRIEVED PREMISES:\n"
-                  f"{_premise_block(premises)}{skill_block}\n\n"
-                  "Write a SHORT multi-step Lean 4 tactic block that proves THIS ONE goal. Use "
-                  "`intro`/`obtain`/`refine`/`have`/`calc` to break it down, then close each step. "
-                  "Output ONLY the tactic block that replaces `sorry` (no theorem header, no "
-                  "imports, no ``` fences). You MAY leave `sorry` for a genuinely hard sub-leaf.")
+                  f"{_premise_block(premises)}{skill_block}{failed_block}\n\n"
+                  "Write a SHORT multi-step Lean 4 tactic block (AT MOST 10 lines) that proves "
+                  "THIS ONE goal. Use `intro`/`obtain`/`refine`/`have`/`calc` to break it down; "
+                  "every `have` step must end with its own closer (`:= by positivity`), never a "
+                  "bare statement. Output ONLY the tactic block that replaces `sorry` (no theorem "
+                  "header, no imports, no ``` fences, no prose). You MAY leave `sorry` ONLY for a "
+                  "sub-goal STRICTLY SIMPLER than the goal above — the loop recurses into it and "
+                  "discards non-progress.")
         try:
-            raw = self._run_text(self._repair, prompt)
+            raw = self._run_text(self._repair, prompt,
+                                 timeout_s=self.settings.repair_call_timeout_s)
             return _tactic_block(raw)
         except Exception as exc:
             _warn("subproof", exc)
@@ -403,13 +464,26 @@ _NON_TACTIC = re.compile(
     r"^\s*(import|open|namespace|section|end|variable|universe|set_option|"
     r"theorem|lemma|example|def|abbrev|instance|structure|class|inductive|#|/-|--|```)\b")
 
+# English PROSE masquerading as a tactic. When the model wraps its reply in commentary
+# ("An elegant way to close this goal is …", "Here is the corrected source:"), the
+# line-per-tactic last resort must not splice those sentences into the proof. Conservative:
+# a sentence-ish start, a trailing ':'/'.', or explanation phrasing — real tactics
+# (`nlinarith [sq_nonneg (a-b)]`, `rw [Finset.sum_range_succ]`) match none of these.
+_PROSE_LINE = re.compile(
+    r"(?i)(?:[.:]\s*$"
+    r"|^(?:here|an|a|the|this|one|note|we|you|it|to|elegant|finally)\s"
+    r"|\b(?:way to|is to|should|could|need to|as follows|in order to)\b)")
+
 
 def _clean_tactics(items) -> List[str]:
     out = []
     for x in items:
         s = str(x).strip().strip("`").strip()
-        if s and not _NON_TACTIC.match(s):
-            out.append(s)
+        if not s or _NON_TACTIC.match(s):
+            continue
+        if s.lower() in ("lean", "lean4") or _PROSE_LINE.search(s):
+            continue
+        out.append(s)
     return out
 
 
@@ -442,6 +516,10 @@ def _tactic_block(text: str) -> str:
     a stray leading `by`, and any file scaffolding (import/open/theorem/…) the model prepends,
     but KEEPS `sorry` leaves so the orchestrator can recurse into them."""
     block = extract_lean(text)
+    if _THEOREM.search(block) and ":=" in block:
+        # A whole file, not a tactic block: mining its body lines out of their declarations
+        # yields an incoherent splice. Treat as no usable sub-proof (the atomic best stands).
+        return ""
     lines: List[str] = []
     for ln in block.splitlines():
         s = ln.strip()

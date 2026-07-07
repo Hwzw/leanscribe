@@ -16,6 +16,12 @@ from . import prompts
 
 _HOLE = re.compile(r"\b(sorry|admit)\b")
 
+# A candidate that is a WHOLE patched file, not a tactic. The live repair agent sometimes
+# answers with a full corrected source; rather than mining its lines into bogus "tactics",
+# the team wraps it with this marker and best-of-N scores the file as-is — the oracle
+# judges it against the tactic candidates like any other.
+FULL_SOURCE = "@@FULL_SOURCE@@\n"
+
 
 def build(model: Optional[str] = None, tools=None):
     from google.adk.agents import LlmAgent  # type: ignore
@@ -72,7 +78,34 @@ def candidate_tactics(target: Sorry, premises: Optional[List] = None,
     return out
 
 
-def apply(source: str, tactic: str) -> str:
+def _insert_at_diagnostic(source: str, tactic: str, line: int) -> str:
+    """Insert `tactic` as a continuation of the tactic block that a diagnostic points at.
+
+    Lean reports `unsolved goals` at the line that OPENS the block whose goals were left
+    open (a `by`, a `·` bullet, a `have … := by`), which can be arbitrarily deep inside the
+    proof — appending at the end of the file lands the fix in the wrong scope (the exact
+    failure the 2026-07-06 kernel trace exposed: 6 iterations of correctly-diagnosed
+    candidates all rejected on placement). So: walk forward past every line more indented
+    than the diagnostic line (that block's body), and insert AFTER the body's last line, at
+    the body's own indentation — a syntactic continuation of the unfinished block. Placement
+    the heuristic still gets wrong is compiler-caught and discarded by best-of-N."""
+    lines = source.splitlines()
+    i = max(0, min(len(lines) - 1, line - 1))          # diagnostic position, 0-based
+    base = len(lines[i]) - len(lines[i].lstrip())
+    j = i
+    for k in range(i + 1, len(lines)):
+        if not lines[k].strip():
+            continue                                    # blanks don't end a block
+        if len(lines[k]) - len(lines[k].lstrip()) <= base:
+            break
+        j = k
+    inner = lines[j]
+    indent = " " * (len(inner) - len(inner.lstrip())) if j != i else " " * (base + 2)
+    block = "\n".join(indent + ln if ln.strip() else "" for ln in tactic.split("\n"))
+    return "\n".join(lines[: j + 1] + [block] + lines[j + 1:]) + "\n"
+
+
+def apply(source: str, tactic: str, target: Optional[Sorry] = None) -> str:
     """Splice `tactic` in place of the first open hole (`sorry`/`admit`).
 
     `tactic` is usually a single closing tactic, but recursive hole-filling splices a
@@ -80,11 +113,23 @@ def apply(source: str, tactic: str) -> str:
     a block re-indents its continuation lines to sit under the hole (the enclosing `by`),
     so the spliced sub-proof is syntactically well-placed. Indentation the model still gets
     wrong is caught by the compiler and discarded by best-of-N — never a correctness risk."""
+    if tactic.startswith(FULL_SOURCE):
+        # A whole patched file from the repair agent: hand it to the oracle verbatim.
+        return tactic[len(FULL_SOURCE):]
     m = _HOLE.search(source)
     if m is None:
-        # No explicit hole (e.g. `unsolved goals`): append the tactic to the proof block.
-        indented = tactic.replace("\n", "\n  ")
-        return source.rstrip() + f"\n  {indented}\n"
+        # No explicit hole (`unsolved goals` error). When the diagnostic's position is
+        # known, continue the exact block that left goals open — see _insert_at_diagnostic.
+        if target is not None and target.line > 0:
+            return _insert_at_diagnostic(source, tactic, target.line)
+        # No position either: append at the indentation of the LAST code line, so a
+        # continuation of the enclosing block — e.g. one more `_ = … := by …` step of an
+        # unfinished `calc` — lands syntactically inside it.
+        code_lines = [ln for ln in source.rstrip().splitlines() if ln.strip()]
+        last = code_lines[-1] if code_lines else ""
+        base = last[: len(last) - len(last.lstrip())] or "  "
+        indented = tactic.replace("\n", "\n" + base)
+        return source.rstrip() + f"\n{base}{indented}\n"
     if "\n" not in tactic:
         # Single tactic: replace verbatim (slice avoids re.sub backreference interpretation).
         return source[:m.start()] + tactic + source[m.end():]

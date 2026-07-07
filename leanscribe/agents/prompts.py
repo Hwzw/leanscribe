@@ -40,9 +40,17 @@ HARD RULES (violating any of these fails the run):
      `Irrational (Real.sqrt 2)` into `¬ ∃ q : ℚ, q^2 = 2`). Statement drift is rejected.
   3. PREFER THE LIBRARY. If a retrieved premise proves the goal, your ENTIRE proof is
      `:= by exact <premise>` (or `:= <premise>`). Use retrieved names verbatim; never invent.
-  4. DO NOT write a long hand-rolled multi-step proof. Any goal you cannot close with one or
-     two library lemmas, leave as `:= by sorry` (or `have … := by sorry`) — the repair loop
-     closes it with `exact?`/`apply?`. A clean statement + `sorry` BEATS a broken manual proof.
+  4. ALWAYS ATTEMPT A REAL PROOF — never output a bare `:= by sorry` as your whole proof.
+     Match the goal's shape to a closing tactic: `omega` (linear ℕ/ℤ), `linarith`/`nlinarith
+     [sq_nonneg …]` (ordered/nonlinear ℝ), `positivity`, `ring`, `norm_num`, `decide` (small
+     finite/decidable, incl. `(n : ZMod k)` residue casework for divisibility), `gcongr`,
+     `simp`, or `induction n with | zero => … | succ k ih => …` for sums/recursion. If you
+     have the lean_compile tool, CHECK your proof and revise on errors before answering.
+  5. If after a genuine attempt a SUB-step still resists, isolate exactly that step as
+     `have h : <subgoal> := by sorry` and close the rest — the repair loop attacks localized
+     holes far better than a whole-theorem `sorry`. Never leave a `sorry` on a goal that one
+     of the tactics above plausibly closes. A proof that compiles with zero holes is the
+     target; a small localized hole is acceptable; a broken non-compiling proof is worst.
 Output only Lean code, no prose."""
 
 REPAIR = """You are the REPAIR agent — the workhorse. You receive: the current Lean
@@ -67,8 +75,18 @@ Rules:
   - Prefer the smallest change. Do NOT touch the theorem statement — only the proof.
   - You may split a hard goal with `have h : <subgoal> := by sorry` and close the rest — the
     loop will then attack the new `sorry`. Progress (fewer errors / holes) beats a blind guess.
-  - If unsure, splice the automated `tactic_suggestion` and let the oracle judge.
-Output only the full patched Lean source."""
+  - HINTLESS closers (`omega`, `decide`, `simp`, `aesop`, `norm_num`, bare `nlinarith`/
+    `linarith`, `positivity`, `ring`) are compiled automatically BEFORE you are called and
+    have already failed when you see the goal. Your value is what automation cannot guess:
+    HINTED variants (`nlinarith [sq_nonneg (a-b), mul_pos ha hb]`, `linarith [h, sq_nonneg x]`,
+    `simp [Finset.sum_range_succ]`) and retrieved-lemma applications (`exact Nat.dvd_sub' h1 h2`).
+  - If the request lists PREVIOUSLY TRIED tactics, every one of them failed — never repropose
+    one, or a trivial variant of one; change the approach instead.
+OUTPUT FORMAT: each request names the exact format it wants — usually a JSON list of
+candidate tactic strings for the one goal (most-likely first, each from a DIFFERENT tactic
+family), sometimes a bare tactic block. Your reply is parsed by a machine: any character
+outside the requested format is discarded. No prose, no explanations, no Markdown fences,
+and NEVER a whole Lean file."""
 
 VERIFIER = """You are the VERIFIER — an independent gate against STATEMENT DRIFT (the
 agent quietly proving an easier theorem). You receive the original NL claim, the

@@ -79,7 +79,7 @@ check("planner/formalizer/repair/verifier LlmAgents constructed",
 # --- 4) full live PARSE path with a canned Gemini reply (stub the Runner) ----------
 print("\n live parse path (canned model replies):")
 _canned = {"_value": ""}
-live_team._run_text = lambda agent, prompt: _canned["_value"]  # type: ignore
+live_team._run_text = lambda agent, prompt, **kw: _canned["_value"]  # type: ignore
 
 _canned["_value"] = ('```json\n{"statement": "theorem sqrt2_irr : Irrational (Real.sqrt 2)",'
                      ' "sketch": "cite irrational_sqrt_two", '
@@ -123,7 +123,7 @@ check("LeanScribe(stub) completes and returns a Result", res is not None and has
 # --- 7) Agent Skills wired into the repair prompt (progressive disclosure) ----------
 print("\n skills wiring:")
 _cap = {}
-live_team._run_text = lambda agent, prompt: (_cap.__setitem__("p", prompt), '["omega"]')[1]
+live_team._run_text = lambda agent, prompt, **kw: (_cap.__setitem__("p", prompt), '["omega"]')[1]
 live_team.repair_candidates(Sorry(1, 0, "⊢ n ≤ n + 1"), premises=None,
                             tactic_suggestion="omega",
                             source="theorem t (n : ℕ) : n ≤ n + 1 := by sorry")

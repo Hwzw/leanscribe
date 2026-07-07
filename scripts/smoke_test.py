@@ -268,10 +268,15 @@ class _RecTeam(StubTeam):
     def plan(self, claim):
         return Plan(statement=self._statement, sketch="", skeleton=self._skeleton, hints=[])
 
-    def repair_candidates(self, target, premises, tactic_suggestion, source):
+    # Both candidate phases must fail (phase 1 heuristics are compiled before the team is
+    # asked), or the mock backend would rubber-stamp an atomic close and skip recursion.
+    def quick_candidates(self, target, premises, tactic_suggestion):
         return ["__MOCK_ERROR__"]       # every atomic patch is a mock compile error
 
-    def subproof(self, target, premises, source):
+    def repair_candidates(self, target, premises, tactic_suggestion, source, failed=None):
+        return ["__MOCK_ERROR__"]
+
+    def subproof(self, target, premises, source, failed=None):
         i = min(self.subproof_calls, len(self._blocks) - 1)
         self.subproof_calls += 1
         return self._blocks[i]
